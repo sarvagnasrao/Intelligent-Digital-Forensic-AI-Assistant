@@ -229,7 +229,12 @@ class InvestigationAgent:
 
     # ---- orchestration ----
     def collect(self, question: str, *, expand_graph: bool = False, max_artifacts: int = 12) -> list[dict[str, Any]]:
-        """Return a list of retrieved artifact items compatible with AskWorker."""
+        """Return a list of retrieved artifact items compatible with AskWorker.
+
+        Uses bounded model-directed tool selection: starts with exact references
+        and hybrid search, then conditionally expands based on results and
+        question characteristics.
+        """
         self.bounds.max_artifacts = max(1, min(max_artifacts, self.bounds.max_artifacts))
         items: list[dict[str, Any]] = []
         seen: set[int] = set()
@@ -246,11 +251,12 @@ class InvestigationAgent:
                 return
             seen.add(artifact.id)
             self.seen_artifact_ids.add(artifact.id)
-            # build item lazily by caller? AskWorker._as_item needs session; store artifact
             items.append({"_artifact": artifact, "score": score, "chunk_index": chunk_index, "source": source})
 
-        # Step 1: exact artifact references
         import re
+        q_lower = question.lower()
+
+        # Step 1: exact artifact references
         refs = list(dict.fromkeys(m.group().upper() for m in re.finditer(r"\b[A-Z]{2,}-\d+\b", question)))
         if refs and self._budget_ok():
             ids = self.tool_exact_artifact_refs(refs)
@@ -260,14 +266,13 @@ class InvestigationAgent:
                 if art is not None:
                     add_artifact(art, score=None, source="exact artifact ID")
 
-        # Step 2: hybrid search
+        # Step 2: hybrid search (always for investigation questions)
         if len(items) < self.bounds.max_artifacts and self._budget_ok():
             results = self.tool_search_hybrid(question, limit=20)
             from app.artifacts.models import Artifact
             for result in results:
                 artifact = result.get("artifact")
                 if artifact is None:
-                    # try fetch by id
                     aid = result.get("artifact_id")
                     if aid is not None:
                         artifact = self.session.get(Artifact, aid)
@@ -275,8 +280,9 @@ class InvestigationAgent:
                 if len(items) >= self.bounds.max_artifacts:
                     break
 
-        # Step 3: graph expansion (neighbors via shared entities)
-        if expand_graph and self._budget_ok() and items:
+        # Step 3: graph expansion (when question mentions entities or expand_graph)
+        entity_terms = any(term in q_lower for term in ["entity", "relationship", "connected", "linked", "associated"])
+        if (expand_graph or entity_terms) and self._budget_ok() and items:
             from app.artifacts.models import Artifact, Entity
             from sqlalchemy import select
             seed_ids = [it["_artifact"].id for it in items[:5]]
@@ -285,7 +291,6 @@ class InvestigationAgent:
             ).scalars().all()
             neighbor_values = {e.normalized_value or e.value for e in entity_rows if e.normalized_value or e.value}
             if neighbor_values:
-                # find artifacts sharing those values
                 related_artifacts = self.session.execute(
                     select(Artifact).join(Entity, Entity.artifact_id == Artifact.id).where(
                         Artifact.case_id == self.case_id,
@@ -296,5 +301,16 @@ class InvestigationAgent:
                     add_artifact(art, source="graph expansion")
                     if len(items) >= self.bounds.max_artifacts:
                         break
+
+        # Step 4: memory retrieval (when question mentions notes or memory)
+        memory_terms = any(term in q_lower for term in ["remember", "note", "memory", "said", "told"])
+        if memory_terms and self._budget_ok():
+            self.tool_memories(question, limit=5)
+
+        # Step 5: anomaly/contradiction (when question mentions suspicious or conflict)
+        anomaly_terms = any(term in q_lower for term in ["anomaly", "suspicious", "unusual", "contradiction", "conflict"])
+        if anomaly_terms and self._budget_ok():
+            self.tool_anomalies(limit=10)
+            self.tool_contradictions(limit=10)
 
         return items

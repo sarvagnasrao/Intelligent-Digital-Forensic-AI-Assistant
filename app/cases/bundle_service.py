@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,12 +24,13 @@ from app.audit.models import AuditEvent
 from app.auth.models import Case, User
 from app.auth.service import AuthService
 from app.evidence.models import CustodyEvent, Evidence, EvidenceHash
-from app.examination.models import ExaminationJob
+from app.examination.models import ExaminationJob, ExaminationResult
 from app.findings.models import Finding, FindingArtifactLink
 from app.reports.models import Report
 
 BUNDLE_VERSION = 2
 MAX_BUNDLE_BYTES = 50 * 1024 * 1024
+MAX_RECORDS = 100000
 
 
 def _safe(obj):
@@ -56,6 +58,14 @@ class CaseBundleService:
                 if not AuthService(self.session).user_can_read_case(user, case_id):
                     raise PermissionError("Read access to the case is required")
 
+    def _get_actor(self) -> User:
+        if self.actor is None:
+            raise PermissionError("An authorized actor is required")
+        user = self.session.get(User, getattr(self.actor, "id", None))
+        if user is None or not getattr(user, "is_active", True):
+            raise PermissionError("Invalid or inactive actor")
+        return user
+
     def export_case(self, case_id: int, destination: Path) -> Path:
         self._validate_actor(case_id, write=False)
         case = self.session.get(Case, case_id)
@@ -78,6 +88,12 @@ class CaseBundleService:
         examinations = list(self.session.execute(
             select(ExaminationJob).where(ExaminationJob.case_id == case_id)
         ).scalars().all())
+        exam_results = []
+        for exam in examinations:
+            exam_results.extend(list(self.session.execute(
+                select(ExaminationResult).where(ExaminationResult.examination_job_id == exam.id)
+            ).scalars().all()))
+
         artifacts = list(self.session.execute(
             select(Artifact).where(Artifact.case_id == case_id)
         ).scalars().all())
@@ -140,6 +156,7 @@ class CaseBundleService:
             "evidence_hashes": [_safe(h) for h in evidence_hashes],
             "custody_events": [_safe(c) for c in custody_events],
             "examinations": [_safe(e) for e in examinations],
+            "examination_results": [_safe(r) for r in exam_results],
             "artifacts": [_safe(a) for a in artifacts],
             "artifact_chunks": [_safe(c) for c in artifact_chunks],
             "entities": [_safe(e) for e in entities],
@@ -181,8 +198,7 @@ class CaseBundleService:
         return expected == actual
 
     def import_case(self, path: Path) -> dict[str, Any]:
-        if self.actor is None:
-            raise PermissionError("An authorized actor is required for bundle import")
+        actor = self._get_actor()
         path = Path(path)
         if not self.verify_bundle(path):
             raise ValueError("Bundle integrity check failed")
@@ -192,6 +208,12 @@ class CaseBundleService:
         data = json.loads(payload.decode("utf-8"))
         if data.get("version") != BUNDLE_VERSION:
             raise ValueError(f"Unsupported bundle version: {data.get('version')}")
+
+        # Validate collections
+        for key in ["evidence", "artifacts", "findings", "memories"]:
+            if key in data and not isinstance(data[key], list):
+                raise ValueError(f"Invalid {key} collection")
+
         case_data = data.get("case") or {}
         # Duplicate case detection
         existing = self.session.execute(
@@ -204,10 +226,13 @@ class CaseBundleService:
 
         id_maps = {
             "evidence": {},
+            "evidence_hash": {},
             "artifact": {},
+            "entity": {},
             "finding": {},
             "memory": {},
             "watchlist": {},
+            "examination": {},
         }
 
         # Create new case
@@ -217,7 +242,7 @@ class CaseBundleService:
             title=f"{case_data.get('title') or 'Imported case'} (imported)",
             description=case_data.get("description"),
             status=case_data.get("status") or "open",
-            created_by_id=self.actor.id,
+            created_by_id=actor.id,
             cloud_ai_consent_at=None,
             cloud_evidence_scope=None,
         )
@@ -235,7 +260,7 @@ class CaseBundleService:
                     evidence_type=EvidenceType(edata.get("evidence_type", "original")) if edata.get("evidence_type") in [e.value for e in EvidenceType] else EvidenceType.ORIGINAL,
                     source_path=edata.get("source_path"),
                     status=EvidenceStatus.REGISTERED,
-                    registered_by_id=self.actor.id,
+                    registered_by_id=actor.id,
                     removed_at=None,
                 )
                 self.session.add(ev)
@@ -257,6 +282,7 @@ class CaseBundleService:
                     algorithm=hdata.get("algorithm", "sha256"),
                     hash_value=hdata.get("hash_value", ""),
                     is_reference=hdata.get("is_reference", False),
+                    calculated_by_id=actor.id,
                 )
                 self.session.add(eh)
             except Exception:
@@ -274,7 +300,7 @@ class CaseBundleService:
                     evidence_id=new_eid,
                     event_type=cdata.get("event_type", "imported"),
                     description=cdata.get("description", "Imported custody event"),
-                    performed_by_id=self.actor.id,
+                    performed_by_id=actor.id,
                 )
                 self.session.add(ce)
             except Exception:
@@ -291,18 +317,20 @@ class CaseBundleService:
                 exam = ExaminationJob(
                     case_id=case.id,
                     evidence_id=new_eid,
-                    job_id=exam_data.get("job_id", f"EXAM-{len(id_maps.get('exams', {}))+1}"),
+                    job_id=f"EXAM-{uuid.uuid4().hex[:8].upper()}",
                     operation=exam_data.get("operation", "full_examination"),
                     status=exam_data.get("status", "completed"),
-                    created_by_id=self.actor.id,
+                    created_by_id=actor.id,
+                    parameters_json=exam_data.get("parameters_json"),
                 )
                 self.session.add(exam)
+                self.session.flush()
+                id_maps.setdefault("examination", {})[exam_data.get("id")] = exam.id
             except Exception:
                 self.session.rollback()
                 raise
 
         # Restore artifacts
-        restored_artifacts = 0
         for adata in data.get("artifacts", []):
             try:
                 from app.artifacts.models import Artifact, ArtifactType
@@ -323,6 +351,7 @@ class CaseBundleService:
         # Restore artifact chunks
         for cdata in data.get("artifact_chunks", []):
             try:
+                from app.artifacts.models import ArtifactChunk
                 old_aid = cdata.get("artifact_id")
                 new_aid = id_maps["artifact"].get(old_aid)
                 if new_aid is None:
@@ -345,7 +374,7 @@ class CaseBundleService:
             try:
                 from app.artifacts.models import Entity, EntityType
                 entity = Entity(
-                    entity_id=edata.get("entity_id", f"ENT-{len(id_maps.get('entities', {}))+1}"),
+                    entity_id=f"ENT-{uuid.uuid4().hex[:10]}",
                     case_id=case.id,
                     artifact_id=id_maps["artifact"].get(edata.get("artifact_id")),
                     entity_type=EntityType(edata.get("entity_type", "other")) if edata.get("entity_type") in [e.value for e in EntityType] else EntityType.OTHER,
@@ -381,18 +410,27 @@ class CaseBundleService:
         for tdata in data.get("timeline", []):
             try:
                 from app.artifacts.models import TimelineEvent
-                from datetime import datetime
+                from datetime import datetime as dt
                 ts = tdata.get("timestamp")
                 if isinstance(ts, str):
                     try:
-                        ts = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                        ts = dt.fromisoformat(ts.replace("Z", "+00:00"))
                     except Exception:
                         ts = None
+                ts_utc = tdata.get("timestamp_utc")
+                if isinstance(ts_utc, str):
+                    try:
+                        ts_utc = dt.fromisoformat(ts_utc.replace("Z", "+00:00"))
+                    except Exception:
+                        ts_utc = ts
                 event = TimelineEvent(
-                    event_id=tdata.get("event_id", f"EVT-{len(id_maps.get('events', {}))+1}"),
+                    event_id=f"EVT-{uuid.uuid4().hex[:10]}",
                     case_id=case.id,
                     artifact_id=id_maps["artifact"].get(tdata.get("artifact_id")),
                     timestamp=ts,
+                    timestamp_utc=ts_utc,
+                    timezone=tdata.get("timezone"),
+                    certainty=tdata.get("certainty", "medium"),
                     event_type=tdata.get("event_type", "unknown"),
                     title=tdata.get("title", "Imported event"),
                     description=tdata.get("description"),
@@ -414,8 +452,17 @@ class CaseBundleService:
                     case_id=case.id,
                     title=fdata.get("title", "Imported finding"),
                     description=fdata.get("description", ""),
+                    conclusion=fdata.get("conclusion"),
                     status=FindingStatus(fdata.get("status", "draft")) if fdata.get("status") in [e.value for e in FindingStatus] else FindingStatus.DRAFT,
                     origin=FindingOrigin(fdata.get("origin", "investigator")) if fdata.get("origin") in [e.value for e in FindingOrigin] else FindingOrigin.INVESTIGATOR,
+                    ai_question=fdata.get("ai_question"),
+                    ai_answer=fdata.get("ai_answer"),
+                    ai_citations_json=fdata.get("ai_citations_json"),
+                    ai_model=fdata.get("ai_model"),
+                    ai_confidence=fdata.get("ai_confidence"),
+                    verified_by_id=None,
+                    verified_at=fdata.get("verified_at"),
+                    verification_notes=fdata.get("verification_notes"),
                     created_by_id=case.created_by_id,
                 )
                 self.session.add(finding)
@@ -439,6 +486,9 @@ class CaseBundleService:
                 link = FindingArtifactLink(
                     finding_id=new_fid,
                     artifact_id=new_aid,
+                    relevance=link_data.get("relevance", "supports"),
+                    notes=link_data.get("notes"),
+                    cited_in_ai=link_data.get("cited_in_ai", False),
                 )
                 self.session.add(link)
             except Exception:
@@ -455,7 +505,10 @@ class CaseBundleService:
                     author_id=case.created_by_id,
                     memory_type=mdata.get("memory_type", "statement"),
                     content=mdata.get("content", ""),
+                    extracted_identifiers=mdata.get("extracted_identifiers"),
                     status=mdata.get("status", "active"),
+                    superseded_by_id=None,
+                    correction_of_id=None,
                 )
                 self.session.add(memory)
                 self.session.flush()
@@ -465,7 +518,28 @@ class CaseBundleService:
                 self.session.rollback()
                 raise
 
-        # Restore memory leads
+        # Fix supersession relationships
+        for mdata in data.get("memories", []):
+            old_superseded = mdata.get("superseded_by_id")
+            if old_superseded is not None:
+                new_superseded = memory_id_map.get(old_superseded)
+                old_mid = mdata.get("id")
+                new_mid = memory_id_map.get(old_mid)
+                if new_mid is not None and new_superseded is not None:
+                    mem = self.session.get(CaseMemory, new_mid)
+                    if mem is not None:
+                        mem.superseded_by_id = new_superseded
+            old_correction = mdata.get("correction_of_id")
+            if old_correction is not None:
+                new_correction = memory_id_map.get(old_correction)
+                old_mid = mdata.get("id")
+                new_mid = memory_id_map.get(old_mid)
+                if new_mid is not None and new_correction is not None:
+                    mem = self.session.get(CaseMemory, new_mid)
+                    if mem is not None:
+                        mem.correction_of_id = new_correction
+
+        # Restore memory leads (only valid ones)
         restored_memory_leads = 0
         for ml_data in data.get("memory_leads", []):
             try:
@@ -473,18 +547,17 @@ class CaseBundleService:
                 new_mid = memory_id_map.get(old_mid)
                 if new_mid is None:
                     continue
+                old_fid = ml_data.get("finding_id")
+                new_fid = finding_id_map.get(old_fid) if old_fid is not None else None
+                if new_fid is None:
+                    continue
                 lead = CaseMemoryLead(
                     memory_id=new_mid,
-                    finding_id=None,
+                    finding_id=new_fid,
+                    relation=ml_data.get("relation", "supports"),
                 )
-                # Only create if we have a valid finding reference
-                old_fid = ml_data.get("finding_id")
-                if old_fid is not None:
-                    new_fid = finding_id_map.get(old_fid)
-                    if new_fid is not None:
-                        lead.finding_id = new_fid
-                        self.session.add(lead)
-                        restored_memory_leads += 1
+                self.session.add(lead)
+                restored_memory_leads += 1
             except Exception:
                 self.session.rollback()
                 raise
@@ -499,6 +572,7 @@ class CaseBundleService:
                     rule=adata.get("rule", "imported"),
                     description=adata.get("description", ""),
                     score=adata.get("score", 0.0),
+                    source_ref=adata.get("source_ref"),
                 )
                 self.session.add(anomaly)
                 restored_anomalies += 1
@@ -515,6 +589,7 @@ class CaseBundleService:
                     artifact_id=id_maps["artifact"].get(cdata.get("artifact_id")),
                     indicator_type=cdata.get("indicator_type", "unknown"),
                     masked_value=cdata.get("masked_value", "***"),
+                    source_ref=cdata.get("source_ref"),
                 )
                 self.session.add(cred)
                 restored_credentials += 1
@@ -532,6 +607,8 @@ class CaseBundleService:
                     right_artifact_id=id_maps["artifact"].get(cdata.get("right_artifact_id")),
                     subject=cdata.get("subject"),
                     description=cdata.get("description", ""),
+                    left_ref=cdata.get("left_ref"),
+                    right_ref=cdata.get("right_ref"),
                     review_status=cdata.get("review_status", "pending"),
                 )
                 self.session.add(contradiction)
@@ -588,10 +665,37 @@ class CaseBundleService:
                     title=rdata.get("title", "Imported report"),
                     format=rdata.get("format", "PDF"),
                     status=rdata.get("status", "completed"),
+                    file_path=None,
+                    file_size_bytes=rdata.get("file_size_bytes"),
+                    content_hash=rdata.get("content_hash"),
                     generated_by_id=case.created_by_id,
                 )
                 self.session.add(report)
                 restored_reports += 1
+            except Exception:
+                self.session.rollback()
+                raise
+
+        # Restore audit events (as imported historical records)
+        restored_audit = 0
+        for adata in data.get("audit", []):
+            try:
+                audit = AuditEvent(
+                    event_id=f"AUD-IMPORTED-{restored_audit + 1:06d}",
+                    case_id=case.id,
+                    user_id=None,
+                    event_type=adata.get("event_type", "imported"),
+                    action=adata.get("action", "imported"),
+                    result=adata.get("result", "success"),
+                    target_type=adata.get("target_type"),
+                    target_id=adata.get("target_id"),
+                    details_json=adata.get("details_json"),
+                    error_message=adata.get("error_message"),
+                    previous_hash=None,
+                    event_hash=None,
+                )
+                self.session.add(audit)
+                restored_audit += 1
             except Exception:
                 self.session.rollback()
                 raise
@@ -606,7 +710,7 @@ class CaseBundleService:
                 "evidence_hashes": len(data.get("evidence_hashes", [])),
                 "custody_events": len(data.get("custody_events", [])),
                 "examinations": len(data.get("examinations", [])),
-                "artifacts": restored_artifacts,
+                "artifacts": len(data.get("artifacts", [])),
                 "artifact_chunks": len(data.get("artifact_chunks", [])),
                 "entities": len(data.get("entities", [])),
                 "relationships": len(data.get("relationships", [])),
@@ -621,7 +725,7 @@ class CaseBundleService:
                 "watchlists": restored_watchlists,
                 "watchlist_matches": restored_wm,
                 "reports": restored_reports,
-                "audit_count": data.get("audit_count", 0),
+                "audit": restored_audit,
             },
             "note": "Case fully restored. Evidence files require manual relinking and cryptographic re-verification.",
             "evidence_relink_required": True,

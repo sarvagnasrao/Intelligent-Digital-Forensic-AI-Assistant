@@ -13,7 +13,7 @@ testing_authorized: false
 current_phase: '00'
 current:
   branch: release/idfa-desktop
-  head: 4fbe97dd36f4438c3b0fa05e9ef59cf922f655db
+  head: 5d41c7b92f996a58976dab3811f5120141903d7e
   working_tree: dirty
   reconciled: true
   active_task: P12-02
@@ -1008,6 +1008,42 @@ implementation_ledger:
     migration_requirement: none
     external_dependencies: [geoip2, local GeoIP database, offline map assets]
     remaining_work: offline map asset loading, geographic filtering
+  P09-02-budget:
+    description: Cross-process provider-wide request budget coordination
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/analysis/models.py, app/db/__init__.py, migrations/versions/020_cloud_slot_reservations.py, app/analysis/provider_budget.py, app/analysis/cloud_queue.py, worker/main.py]
+    integration_status: connected to CloudAnalysisRun and worker cloud route
+    migration_requirement: 020 (not executed)
+    external_dependencies: []
+    remaining_work: provider-specific RPM budgets, interactive priority queue
+  P07-04-full:
+    description: Full non-destructive contradiction reconciliation
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/analysis/contradiction_service.py]
+    integration_status: connected to AnalysisService.run
+    migration_requirement: none
+    external_dependencies: []
+    remaining_work: paginated cross-run candidate cursor, correction-aware updates
+  P06-01-structured:
+    description: Structured lead reconsideration history and mismatch leads
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/analysis/models.py, app/db/__init__.py, migrations/versions/021_lead_reconsiderations.py, app/analysis/case_memory_correlation.py]
+    integration_status: connected to AI Analysis correction handler
+    migration_requirement: 021 (not executed)
+    external_dependencies: []
+    remaining_work: reconsideration-history UI, alias normalization
+  P06-02-support:
+    description: Source-support-aware incremental graph retrieval
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/analysis/relationships.py]
+    integration_status: connected to AnalysisService._build_relationships
+    migration_requirement: none
+    external_dependencies: []
+    remaining_work: normalized support table for indexed queries
 approved_deferrals: []
 scope_decisions_path: docs/DECISIONS.md
 reporting_protocol: AGENTS_STRICT_REPORTING.md

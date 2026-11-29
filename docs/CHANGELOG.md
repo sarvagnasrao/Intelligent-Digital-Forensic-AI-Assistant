@@ -1,5 +1,16 @@
 # IDFA Changelog
 
+## Batch 07 (2026-11-30)
+
+- Cross-process provider request-slot coordination via SQLite reservations
+  (`app/analysis/provider_budget.py`, `CloudSlotReservation`, migration 020).
+- Non-destructive contradiction reconciliation with full candidate coverage
+  (`app/analysis/contradiction_service.py`).
+- Structured lead reconsideration history and mismatch leads
+  (`LeadReconsideration`, migration 021, `app/analysis/case_memory_correlation.py`).
+- Source-support-aware incremental graph retrieval (`app/analysis/relationships.py`).
+- All statuses PARTIALLY IMPLEMENTED; verification AWAITING_OWNER_AUTHORIZATION.
+
 ## Batch 06 (2026-11-30)
 
 - Config-driven worker cloud concurrency trusted-config sync and capped

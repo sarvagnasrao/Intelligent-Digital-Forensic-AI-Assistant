@@ -262,6 +262,16 @@ class RelationshipBuilder:
             ).all()
         )
         from sqlalchemy import or_
+        # Also load edges whose JSON source-support arrays reference an affected
+        # artifact primary key, so their support can be updated correctly.
+        support_conditions = [
+            EntityRelationship.artifact_ids_json.like(f"%{aid}%") for aid in sorted(affected)[:100]
+        ]
+        conditions = [
+            EntityRelationship.left_value.in_(list(affected_values)[:400]),
+            EntityRelationship.right_value.in_(list(affected_values)[:400]),
+        ]
+        conditions.extend(support_conditions)
         existing = {
             _pair_key(
                 row.kind,
@@ -271,10 +281,7 @@ class RelationshipBuilder:
             for row in self.session.execute(
                 select(EntityRelationship).where(
                     EntityRelationship.case_id == self.case_id,
-                    or_(
-                        EntityRelationship.left_value.in_(list(affected_values)[:400]),
-                        EntityRelationship.right_value.in_(list(affected_values)[:400]),
-                    ),
+                    or_(*conditions),
                 )
             ).scalars()
         }

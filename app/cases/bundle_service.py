@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.artifacts.models import Artifact
 from app.audit.models import AuditEvent
-from app.cases.models import Case
+from app.auth.models import Case
 from app.evidence.models import Evidence
 from app.findings.models import Finding
 
@@ -19,10 +19,16 @@ BUNDLE_VERSION = 1
 
 
 class CaseBundleService:
-    def __init__(self, session: Session):
+    def __init__(self, session: Session, actor=None):
         self.session = session
+        self.actor = actor
 
     def export_case(self, case_id: int, destination: Path) -> Path:
+        if self.actor is None:
+            raise PermissionError("An authorized actor is required for bundle export")
+        from app.auth.service import AuthService
+        if not AuthService(self.session).user_can_write_case(self.actor, case_id):
+            raise PermissionError("Write access to the case is required for bundle export")
         case = self.session.get(Case, case_id)
         if case is None:
             raise ValueError("Case not found")
@@ -70,6 +76,8 @@ class CaseBundleService:
         return expected == actual
 
     def import_case(self, path: Path) -> dict[str, Any]:
+        if self.actor is None:
+            raise PermissionError("An authorized actor is required for bundle import")
         path = Path(path)
         if not self.verify_bundle(path):
             raise ValueError("Bundle integrity check failed")
@@ -85,7 +93,7 @@ class CaseBundleService:
             title=f"{case_data.get('title') or 'Imported case'} (imported)",
             description=case_data.get("description"),
             status=case_data.get("status") or "open",
-            created_by_id=1,
+            created_by_id=self.actor.id if self.actor is not None and hasattr(self.actor, "id") else None,
         )
         self.session.add(case)
         self.session.flush()
@@ -107,7 +115,7 @@ class CaseBundleService:
                 restored_findings += 1
             except Exception:
                 pass
-        self.session.commit()
+        self.session.flush()
         return {
             "version": data["version"],
             "case_id": case.id,

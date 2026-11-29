@@ -210,6 +210,11 @@ class RelationshipBuilder:
             stats.removed += 1
 
         self.session.flush()
+        # Populate normalized support rows for affected edges.
+        try:
+            self.populate_support()
+        except Exception:
+            pass
         return stats
 
     def populate_support(self) -> int:

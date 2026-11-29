@@ -651,24 +651,30 @@ class CloudAnalysisRun:
         context_parts = [str(self.job.case_id), provider_name, endpoint, model]
         CONTEXT_VERSION = hashlib.sha256("|".join(context_parts).encode()).hexdigest()[:12]
 
-        # Cache lookup before any provider request.
-        try:
-            cached_result = cached_override if cached_override is not None else self._cache_lookup(text, passage_id)
-            if cached_result is not None:
-                user = self._reserve_write()
-                self._check_source(artifact, start, text)
-                try:
-                    with self.session.begin_nested():
-                        store_cloud_result(self.session, user, self.job, artifact, passage_id, start, cached_result)
-                        self.session.flush()
-                except Exception:
-                    self._record(passage, "invalid_output")
-                else:
-                    self._record(passage, "completed", cached_result)
+        # Cache lookup before any provider request. Corrupt cache entries are
+        # logged and treated as a miss; they are never silently reused.
+        cached_result = cached_override if cached_override is not None else self._cache_lookup(text, passage_id)
+        if cached_result is not None:
+            user = self._reserve_write()
+            self._check_source(artifact, start, text)
+            try:
+                with self.session.begin_nested():
+                    store_cloud_result(self.session, user, self.job, artifact, passage_id, start, cached_result)
+                    self.session.flush()
+            except ValueError:
+                # Cached result no longer validates against current source:
+                # treat as invalid and fall through to a fresh provider call.
+                import logging
+                logging.getLogger(__name__).warning(
+                    "Cached cloud result failed source validation for passage %s; retrying provider",
+                    passage_id,
+                )
+                self._record(passage, "invalid_output")
+                cached_result = None
+            else:
+                self._record(passage, "completed", cached_result)
                 self._persist_progress()
                 return None
-        except Exception:
-            pass
 
         if raw_override is not None:
             if isinstance(raw_override, CloudAnalysisError):

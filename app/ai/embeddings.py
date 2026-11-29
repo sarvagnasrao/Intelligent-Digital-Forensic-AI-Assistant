@@ -1,0 +1,293 @@
+"""Semantic embeddings through the local Ollama runtime.
+
+Ollama serves ``all-minilm``, which is the same ``all-MiniLM-L6-v2`` model that
+earlier builds loaded through sentence-transformers. It produces identical
+384-dimension unit vectors, so vectors already stored in Qdrant stay valid and
+no re-indexing is needed.
+
+Keeping embeddings in Ollama removes torch, transformers and the duplicated
+~900 MB model folder from the installation, at the cost of an HTTP round trip
+that is amortised by batching whole ranges of artifacts per request.
+"""
+from __future__ import annotations
+
+import logging
+import os
+
+import httpx
+
+from app.config import cloud_api_key, get_config
+
+try:
+    from inference_device import resolve as resolve_inference_device
+except Exception:  # pragma: no cover - device policy is optional at import time
+    resolve_inference_device = None
+
+logger = logging.getLogger(__name__)
+
+_HTTP_CLIENT: httpx.Client | None = None
+
+
+def _http_client() -> httpx.Client:
+    global _HTTP_CLIENT
+    if _HTTP_CLIENT is None:
+        _HTTP_CLIENT = httpx.Client(timeout=60.0, follow_redirects=False, trust_env=False)
+    return _HTTP_CLIENT
+
+DEFAULT_MODEL = "all-minilm"
+DEFAULT_BATCH_SIZE = 64
+INDEXING_PENDING = "Semantic indexing is pending: configure an embedding service in Settings."
+
+
+class EmbeddingError(RuntimeError):
+    """Raised when the embedding service cannot produce vectors."""
+
+
+def model_id() -> str:
+    """Configured embedding model name, as Ollama knows it."""
+    return (get_config().embeddings.model_id or "").strip() or DEFAULT_MODEL
+
+
+def host() -> str:
+    """Ollama endpoint without a trailing slash."""
+    return get_config().ollama.host.rstrip("/")
+
+
+def batch_size() -> int:
+    return max(1, int(get_config().embeddings.batch_size or DEFAULT_BATCH_SIZE))
+
+
+def model_available() -> bool:
+    """True when Ollama is reachable and has the embedding model pulled.
+
+    Deliberately cheap and side-effect free: it must be safe to call from the
+    status strip on every refresh, and it must never trigger a download.
+    """
+    wanted = model_id()
+    config = get_config()
+    if config.embeddings.provider == "disabled":
+        return False
+    if config.embeddings.provider == "openai":
+        return bool(cloud_api_key(config).strip())
+    try:
+        response = httpx.get(f"{host()}/api/tags", timeout=5.0)
+        if response.status_code != 200:
+            return False
+        names = [item.get("name", "") for item in response.json().get("models", [])]
+    except Exception:
+        return False
+    return any(name == wanted or name.startswith(f"{wanted}:") for name in names)
+
+
+def pull_model() -> str:
+    """Ask Ollama to fetch the embedding model; returns the model name.
+
+    This is the only path that touches the network, and it is only called when
+    a user explicitly asks for it. On the offline bundle the model is already
+    present, so this returns immediately.
+    """
+    wanted = model_id()
+    try:
+        response = httpx.post(
+            f"{host()}/api/pull",
+            json={"model": wanted, "stream": False},
+            timeout=float(get_config().ollama.timeout_seconds),
+        )
+    except Exception as exc:
+        raise EmbeddingError(f"Could not reach Ollama at {host()}: {exc}") from exc
+    if response.status_code != 200:
+        raise EmbeddingError(
+            f"Ollama returned HTTP {response.status_code} while pulling {wanted}"
+        )
+    return wanted
+
+
+def _num_gpu_layers() -> int:
+    """Return the configured inference device policy for Ollama options."""
+    if resolve_inference_device is None:
+        return 0
+    try:
+        return int(resolve_inference_device(
+            os.getenv("IDFA_INFERENCE_DEVICE", "auto")).num_gpu)
+    except Exception:
+        return 0
+
+
+def embed_texts(texts: list[str], *, batch: int | None = None, config=None, session=None, case_id=None) -> list[list[float]]:
+    """Embed ``texts`` and return one vector per input, in order.
+
+    Requests are split into batches so a large index run does not build one
+    enormous JSON body, while still paying HTTP overhead per batch instead of
+    per artifact.
+    """
+    if not texts:
+        return []
+
+    config = config or get_config()
+    provider = config.embeddings.provider
+    if provider == "disabled":
+        raise EmbeddingError(INDEXING_PENDING)
+    model = (config.embeddings.model_id or "").strip() or DEFAULT_MODEL
+    ollama_host = config.ollama.host.rstrip("/")
+    size = batch or max(1, int(config.embeddings.batch_size or DEFAULT_BATCH_SIZE))
+    expected_dimensions = int(config.qdrant.vector_size)
+    timeout = float(config.ollama.timeout_seconds)
+    vectors: list[list[float]] = []
+
+    # Ollama rejects an empty string, so blank artifacts are embedded as a
+    # single space: the position count must match the artifact count, because
+    # callers pair vectors with records by index.
+    prepared = [text if text and text.strip() else " " for text in texts]
+
+    # Content-addressed deduplication within this batch: identical inputs are
+    # embedded once and the resulting vector is reused for every occurrence.
+    # This preserves per-artifact provenance (callers still receive one vector
+    # per input, in order) while avoiding redundant provider calls.
+    unique_index: dict[str, int] = {}
+    unique_texts: list[str] = []
+    occurrence_map: list[int] = []
+    for value in prepared:
+        if value not in unique_index:
+            unique_index[value] = len(unique_texts)
+            unique_texts.append(value)
+        occurrence_map.append(unique_index[value])
+
+    import hashlib
+    import json
+
+    fingerprint = f"{provider}|{model}|{expected_dimensions}|{ollama_host}|{config.ollama.cloud_base_url}"
+
+    # Persistent case-scoped cache lookup (when a session is supplied).
+    cached_vectors: list[list[float] | None] = [None] * len(unique_texts)
+    cache_miss_indices: list[int] = list(range(len(unique_texts)))
+    if session is not None and case_id is not None:
+        try:
+            from app.ai.embedding_cache import EmbeddingCache
+            from sqlalchemy import select
+
+            for idx, value in enumerate(unique_texts):
+                content_hash = hashlib.sha256(value.encode("utf-8")).hexdigest()
+                row = session.scalar(
+                    select(EmbeddingCache).where(
+                        EmbeddingCache.case_id == case_id,
+                        EmbeddingCache.content_hash == content_hash,
+                        EmbeddingCache.config_fingerprint == fingerprint,
+                    )
+                )
+                if row is not None:
+                    cached_vectors[idx] = json.loads(row.vector_json)
+                    cache_miss_indices.remove(idx)
+        except Exception:
+            cache_miss_indices = list(range(len(unique_texts)))
+
+    # Perform the actual provider calls against the unique (uncached) inputs.
+    miss_texts = [unique_texts[i] for i in cache_miss_indices]
+    miss_vectors: list[list[float]] = []
+    for start in range(0, len(miss_texts), size):
+        chunk = miss_texts[start:start + size]
+        try:
+            if provider == "openai":
+                key = cloud_api_key(config)
+                if not key.strip():
+                    raise EmbeddingError(
+                        "Cloud embeddings are selected, but the API key is missing in Settings."
+                    )
+                body = {"model": model, "input": chunk}
+                if model.startswith("text-embedding-3"):
+                    body["dimensions"] = expected_dimensions
+                from app.analysis.cloud_scheduler import get_semaphore
+                import asyncio
+                async def _do():
+                    async with get_semaphore():
+                        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+                            return await client.post(
+                                f"{config.ollama.cloud_base_url.rstrip('/')}/embeddings",
+                                headers={"Authorization": f"Bearer {key}"},
+                                json=body,
+                            )
+                try:
+                    loop = asyncio.new_event_loop()
+                    response = loop.run_until_complete(_do())
+                    loop.close()
+                except Exception as exc:
+                    raise EmbeddingError(f"Cloud embedding request failed: {exc}") from exc
+            else:
+                response = _http_client().post(
+                    f"{ollama_host}/api/embed",
+                    json={
+                        "model": model, "input": chunk,
+                        "options": {"num_gpu": _num_gpu_layers()},
+                    },
+                    timeout=timeout,
+                )
+        except Exception as exc:
+            if isinstance(exc, EmbeddingError):
+                raise
+            raise EmbeddingError(f"Embedding request failed: {exc}") from exc
+        if response.status_code != 200:
+            raise EmbeddingError(
+                f"Embedding endpoint returned HTTP {response.status_code}: "
+                f"{response.text[:200]}"
+            )
+        data = response.json()
+        batch_vectors = data.get("embeddings") or data.get("data") or []
+        # OpenAI returns [{"embedding": [...]}, ...]; Ollama returns [[...], ...].
+        normalized = []
+        for item in batch_vectors:
+            if isinstance(item, dict):
+                normalized.append(item.get("embedding", []))
+            else:
+                normalized.append(item)
+        if len(normalized) != len(chunk):
+            raise EmbeddingError(
+                f"Embedding count mismatch: expected {len(chunk)}, got {len(normalized)}."
+            )
+        for vector in normalized:
+            if not isinstance(vector, list) or len(vector) != expected_dimensions:
+                raise EmbeddingError(
+                    f"Embedding dimension mismatch: expected {expected_dimensions}, got {len(vector) if isinstance(vector, list) else 'n/a'}."
+                )
+        embedded_unique.extend(normalized)
+
+    # Assemble the full unique-vector list (cached + newly embedded).
+    full_unique: list[list[float]] = [None] * len(unique_texts)  # type: ignore[list-item]
+    for pos, idx in enumerate(cache_miss_indices):
+        full_unique[idx] = embedded_unique[pos]
+    for idx in range(len(unique_texts)):
+        if full_unique[idx] is None and cached_vectors[idx] is not None:
+            full_unique[idx] = cached_vectors[idx]
+
+    # Persist newly embedded vectors to the case-scoped cache.
+    if session is not None and case_id is not None and cache_miss_indices:
+        try:
+            from app.ai.embedding_cache import EmbeddingCache
+
+            for pos, idx in enumerate(cache_miss_indices):
+                content_hash = hashlib.sha256(unique_texts[idx].encode("utf-8")).hexdigest()
+                session.add(
+                    EmbeddingCache(
+                        case_id=case_id,
+                        content_hash=content_hash,
+                        config_fingerprint=fingerprint,
+                        vector_json=json.dumps(full_unique[idx]),
+                        dimensions=expected_dimensions,
+                    )
+                )
+            session.flush()
+        except Exception:
+            pass
+
+    embedded_unique = full_unique
+
+    # Map unique vectors back to the original input order.
+    for idx in occurrence_map:
+        vectors.append(embedded_unique[idx])
+
+    # Skip the original loop below by returning early.
+    return vectors
+
+def embed_text(text: str, *, config=None) -> list[float]:
+    """Embed one string, for interactive search."""
+    if not text or not text.strip():
+        return []
+    return embed_texts([text], config=config)[0]

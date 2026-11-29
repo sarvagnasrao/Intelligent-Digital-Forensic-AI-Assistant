@@ -1,0 +1,165 @@
+"""Targeted correlation between structured case memory and existing evidence."""
+from __future__ import annotations
+
+import re
+from typing import Iterable
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.ai.models import CaseMemory, CaseMemoryLead
+from app.artifacts.models import Artifact
+from app.evidence.models import Evidence
+from app.findings.models import Finding, FindingOrigin, FindingStatus
+
+
+def _identifiers(text: str) -> list[str]:
+    found = set()
+    for pattern in (
+        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+        r"\b[0-9a-fA-F]{32,64}\b",
+        r"\b\d{1,3}(?:\.\d{1,3}){3}\b",
+        r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b",
+    ):
+        for match in re.finditer(pattern, text):
+            found.add(match.group(0))
+    for token in re.findall(r"\b[A-Za-z0-9_-]{4,}\b", text):
+        if any(ch.isdigit() for ch in token):
+            found.add(token)
+    return sorted(found)
+
+
+def correlate_memory(session: Session, case_id: int, memory_id: int) -> int:
+    """Search existing evidence for a memory's identifiers and create draft leads.
+
+    Returns the number of leads created. Bounded and idempotent by memory id.
+    """
+    memory = session.get(CaseMemory, memory_id)
+    if memory is None or memory.case_id != case_id or memory.status != "active":
+        return 0
+
+    identifiers = _identifiers(memory.content)
+    if memory.extracted_identifiers:
+        identifiers = sorted(set(identifiers + memory.extracted_identifiers.split(",")))
+
+    if not identifiers:
+        return 0
+
+    # Exact-identifier FTS search across artifacts.
+    leads_created = 0
+    for identifier in identifiers[:10]:
+        stmt = (
+            select(Artifact)
+            .join(Evidence, Artifact.evidence_id == Evidence.id)
+            .where(
+                Artifact.case_id == case_id,
+                Evidence.case_id == case_id,
+                Evidence.removed_at.is_(None),
+                Artifact.content_text.ilike(f"%{identifier}%"),
+            )
+            .limit(20)
+        )
+        artifacts = list(session.execute(stmt).scalars().all())
+        if not artifacts:
+            continue
+
+        # Dedup: skip if a finding already references this memory+identifier.
+        existing = session.scalar(
+            select(Finding).where(
+                Finding.case_id == case_id,
+                Finding.title == f"Memory lead: {identifier}",
+            )
+        )
+        if existing is not None:
+            continue
+
+        citations = [
+            {
+                "artifact_id": a.artifact_id,
+                "name": a.name,
+                "excerpt": (a.content_text or "")[:240],
+            }
+            for a in artifacts[:5]
+        ]
+        from app.findings.service import FindingService
+
+        finding_service = FindingService(session)
+        finding_id = finding_service._generate_finding_id(case_id)
+        author_id = memory.author_id
+        if author_id is None:
+            continue
+        finding = Finding(
+            finding_id=finding_id,
+            case_id=case_id,
+            title=f"Memory lead: {identifier}",
+            description=(
+                f"Investigator memory mentions '{identifier}'. "
+                f"Found in {len(artifacts)} artifact(s). Verify relevance."
+            ),
+            status=FindingStatus.DRAFT,
+            origin=FindingOrigin.AI_SUGGESTED,
+            ai_citations_json=__import__("json").dumps(citations),
+            created_by_id=author_id,
+        )
+        session.add(finding)
+        session.flush()
+        for artifact in artifacts[:5]:
+            from app.findings.models import FindingArtifactLink
+
+            session.add(FindingArtifactLink(finding_id=finding.id, artifact_id=artifact.id))
+        session.add(CaseMemoryLead(memory_id=memory_id, finding_id=finding.id, relation="supports"))
+        leads_created += 1
+
+    session.commit()
+    return leads_created
+
+
+def reconsider_leads_for_memory(session: Session, case_id: int, memory_id: int) -> int:
+    """Mark leads linked to a memory (or all memory leads) for reconsideration.
+
+    Used when a memory is corrected or rejected. Returns number of leads updated.
+    """
+    from sqlalchemy import select
+
+    # Leads explicitly linked to this memory.
+    linked_finding_ids = session.scalars(
+        select(CaseMemoryLead.finding_id).where(CaseMemoryLead.memory_id == memory_id)
+    ).all()
+    updated = 0
+    for finding_id in linked_finding_ids:
+        finding = session.get(Finding, finding_id)
+        if finding is None or finding.case_id != case_id:
+            continue
+        if "RECONSIDER" not in (finding.description or ""):
+            finding.description = (finding.description or "") + "\n[RECONSIDER: source memory corrected or rejected]"
+            updated += 1
+    # Also flag any memory lead whose memory was superseded by this one.
+    superseded = session.scalars(
+        select(CaseMemory).where(CaseMemory.superseded_by_id == memory_id)
+    ).all()
+    for old_memory in superseded:
+        updated += reconsider_leads_for_memory(session, case_id, old_memory.id)
+    session.commit()
+    return updated
+
+
+def relevant_memories(session: Session, case_id: int, question: str | None = None, limit: int = 8):
+    """Return active memories most relevant to a question, falling back to recent."""
+    from sqlalchemy import select
+
+    memories = session.scalars(
+        select(CaseMemory).where(
+            CaseMemory.case_id == case_id,
+            CaseMemory.status == "active",
+        ).order_by(CaseMemory.id.desc())
+    ).all()
+    if not question:
+        return list(memories[:limit])
+    q_tokens = {token.lower() for token in question.split() if len(token) > 3}
+    scored = []
+    for memory in memories:
+        content_tokens = {token.lower() for token in (memory.content or "").split()}
+        overlap = len(q_tokens & content_tokens)
+        scored.append((overlap, memory))
+    scored.sort(key=lambda item: (item[0], item[1].id), reverse=True)
+    return [memory for _, memory in scored[:limit]]

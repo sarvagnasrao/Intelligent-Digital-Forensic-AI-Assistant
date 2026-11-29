@@ -1,0 +1,103 @@
+name: IDFA quality gates
+
+on:
+  pull_request:
+  push:
+    branches:
+      - improvement/gui-polish
+      - improvement/forensic-hardening-roadmap
+  workflow_dispatch:
+
+jobs:
+  portable-smoke:
+    name: Portable smoke (Python 3.12)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install portable test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest fastapi httpx pydantic pydantic-settings PyYAML sqlalchemy alembic 'python-jose[cryptography]'
+      - name: Compile all Python sources
+        run: python -m compileall -q app worker tests
+      - name: Run isolation and configuration regression tests
+        run: |
+          python -m pytest -p no:cacheprovider -q tests/test_worker_examination_serialization.py tests/test_dpapi_fail_closed.py tests/test_password_security.py tests/test_case_archive_service.py tests/test_db_schema.py tests/test_config.py
+
+  gui-offscreen:
+    name: Windows offscreen GUI smoke (Python 3.12)
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install desktop UI and portable test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest PySide6 fastapi httpx pydantic pydantic-settings PyYAML sqlalchemy alembic jinja2 psutil reportlab 'python-jose[cryptography]'
+      - name: Compile UI sources
+        run: python -m compileall -q app/ui tests
+      - name: Exercise Qt navigation and case dashboard offscreen
+        run: |
+          python -m pytest -p no:cacheprovider -q tests/test_gui_quick_switcher.py tests/test_gui_case_dashboard.py tests/test_gui_state_stack.py tests/test_case_management_actions.py
+
+  lint-debt:
+    name: No new lint debt (Python 3.12)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Ruff
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff
+      - name: Compare findings with recorded baseline
+        run: python scripts/check_lint_debt.py
+
+  full-suite-windows:
+    name: Full pytest suite (Windows, Python 3.12)
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install runtime and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest pytest-qt
+      - name: Run full suite
+        run: python -m pytest -p no:cacheprovider -q --junitxml=pytest-results.xml
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-results
+          path: pytest-results.xml

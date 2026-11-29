@@ -1,0 +1,926 @@
+plan_id: IDFA-MASTER-001
+plan_revision: '1.2'
+plan_path: docs/MASTER_IMPLEMENTATION_PLAN.md
+delivery_decision: D-2026-11-27-008
+baseline:
+  audit_date: '2026-11-27'
+  branch: improvement/gui-polish
+  head: 9ff5fb9f5123fa77fce7980684097f90c2db75ae
+  source: PROJECT_IMPLEMENTATION_AUDIT.md
+  note: Historical audit only; reconcile current checkout and preserve uncommitted
+    changes.
+testing_authorized: false
+current_phase: '00'
+current:
+  branch: integration/idfa-desktop-20261128
+  head: d5f9e53a14ae761d82c6946b896fecff8afba583
+  working_tree: dirty
+  reconciled: true
+  active_task: P06-01
+  next_eligible_task: P11-01
+  next_action: 'P11-01: verify safe worker reuse and restart with the new routes
+    when runtime checks are authorized. P06-01 requires a synthetic case
+    acceptance run for the cloud evidence pipeline.'
+  blockers:
+  - P02-03 EWF decompression and FAT16/NTFS/exFAT/ext fixtures unavailable (D-2026-11-27-011);
+    task stays REVIEW.
+  - Native Windows visual/DPI acceptance remains unverified (P10-03).
+  - P11-01 process ownership and credential safety remain unresolved; automatic
+    shutdown currently refuses to stop services when ownership is uncertain.
+  - GitHub publication stopped: outgoing commit 2fb0f48 contains three split disk images.
+reconciliation:
+  date: '2026-11-27'
+  task: P00-01
+  remote_heads:
+    Desktop-Application: 0cd0ddcf8bd32fa473d2fdb34d184d9d26296a02
+    improvement/forensic-hardening-roadmap: a03a602744e0ca48d4765768f52a52f12b375f33
+    improvement/gui-polish: 9ff5fb9f5123fa77fce7980684097f90c2db75ae
+    main: a86b2c7ac160bff15b11b1231a18e21ce05f968b
+    newww: c44c67155dc85618a55e4b5e18917e4c4ea11c78
+  modified_tracked:
+  - app/ai/embeddings.py
+  - app/config.py
+  - app/findings/service.py
+  - app/ui/pages/ai_analysis_page.py
+  - app/ui/pages/findings_page.py
+  - app/ui/pages/reports_page.py
+  - worker/main.py
+  untracked:
+  - PROJECT_DETAILS.md
+  - PROJECT_STATE.yaml
+  - docs/DECISIONS.md
+  - docs/FILE_INDEX.md
+  - docs/MASTER_IMPLEMENTATION_PLAN.md
+  - docs/PROJECT_COMPLETION_BACKLOG.md
+  - docs/PROJECT_IMPLEMENTATION_AUDIT.md
+  - docs/verification/P00-01.md
+  - eval_kit/
+  - forensic_case_kit/
+  - frontend/
+  - inference_device.py
+  - paper_snapshots/
+  - venv/
+  prior_security_work_found: false
+  prior_security_work_evidence: worker/main.py has no request authentication or registered-path
+    authorization; api_key fields are cloud-provider credentials only.
+  branch_switch_or_merge: none
+  secrets_disclosed: false
+phase_gates:
+  '00': NOT_ACCEPTED
+  '01': NOT_ACCEPTED
+  '02': NOT_ACCEPTED
+  '03': NOT_ACCEPTED
+  '04': NOT_ACCEPTED
+  '05': NOT_ACCEPTED
+  '06': NOT_ACCEPTED
+  '07': NOT_ACCEPTED
+  08: NOT_ACCEPTED
+  09: NOT_ACCEPTED
+  '10': NOT_ACCEPTED
+  '11': NOT_ACCEPTED
+  '12': NOT_ACCEPTED
+requirements:
+  FR-01:
+    title: User registration and authentication
+    audit_status: Implemented — unverified
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P01-08
+    evidence: []
+  FR-02:
+    title: Role-based user management
+    audit_status: Verified (narrow)
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P01-06
+    - P01-08
+    evidence: []
+  FR-03:
+    title: Investigation case management
+    audit_status: Implemented — unverified
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P02-01
+    evidence: []
+  FR-04:
+    title: Multiple evidence file uploads
+    audit_status: Implemented — unverified
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P02-02
+    evidence: []
+  FR-05:
+    title: Evidence integrity verification
+    audit_status: Verified (narrow)
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P01-04
+    - P02-02
+    evidence: []
+  FR-06:
+    title: Automated text and metadata extraction
+    audit_status: Implemented — unverified
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P03-01
+    - P03-02
+    - P03-03
+    - P03-04
+    - P03-05
+    evidence: []
+  FR-07:
+    title: Evidence indexing and retrieval
+    audit_status: Verified (narrow)
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P04-01
+    - P04-02
+    - P04-03
+    evidence: []
+  FR-08:
+    title: Natural-language AI investigation
+    audit_status: Partial
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P01-07
+    - P05-01
+    - P05-02
+    - P05-03
+    evidence: []
+  FR-09:
+    title: Evidence citations and query history
+    audit_status: Implemented — unverified
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P05-01
+    - P05-02
+    - P05-03
+    evidence: []
+  FR-10:
+    title: Automated entity identification
+    audit_status: Implemented — unverified
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P06-01
+    evidence: []
+  FR-11:
+    title: Entity relationship visualization
+    audit_status: Implemented — unverified
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P06-02
+    evidence: []
+  FR-12:
+    title: Timeline reconstruction
+    audit_status: Implemented — unverified
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P06-03
+    evidence: []
+  FR-13:
+    title: Anomaly detection
+    audit_status: Missing
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P07-01
+    evidence: []
+  FR-14:
+    title: Credential discovery and review
+    audit_status: Missing
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P07-02
+    evidence: []
+  FR-15:
+    title: Keyword monitoring
+    audit_status: Missing
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P07-03
+    evidence: []
+  FR-16:
+    title: Investigation notes
+    audit_status: Partial
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P08-01
+    evidence: []
+  FR-17:
+    title: Contradiction detection
+    audit_status: Partial
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P07-04
+    evidence: []
+  FR-18:
+    title: Forensic report generation
+    audit_status: Implemented — unverified
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P08-02
+    evidence: []
+  FR-19:
+    title: Audit trail management
+    audit_status: Implemented — unverified
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P08-03
+    - P08-05
+    evidence: []
+  FR-20:
+    title: Hardware and storage monitoring
+    audit_status: Partial
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P09-03
+    evidence: []
+  FR-21:
+    title: Case import and export
+    audit_status: Partial
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P08-04
+    evidence: []
+  FR-22:
+    title: Background evidence processing
+    audit_status: Partial
+    acceptance_status: UNACCEPTED
+    closing_tasks:
+    - P02-04
+    - P09-02
+    evidence: []
+mandatory_extensions:
+  offline_geo_map:
+    task: P07-05
+    acceptance_status: UNACCEPTED
+  forensic_format_coverage:
+    tasks:
+    - P02-03
+    - P02-05
+    - P03-01
+    - P03-02
+    - P03-03
+    - P03-04
+    - P03-05
+    acceptance_status: UNACCEPTED
+  offline_windows_deployment:
+    tasks:
+    - P11-01
+    - P11-02
+    - P11-03
+    acceptance_status: UNACCEPTED
+tasks:
+  P00-00:
+    title: Initial implementation audit
+    priority: P1
+    depends_on: []
+    status: DONE
+    evidence:
+    - PROJECT_IMPLEMENTATION_AUDIT.md
+    - PROJECT_COMPLETION_BACKLOG.md
+    commit: null
+    blocker: null
+  P00-01:
+    title: Reconcile checkout and establish the canonical ledger
+    priority: P0
+    depends_on:
+    - P00-00
+    status: DONE
+    evidence:
+    - docs/verification/P00-01.md
+    - c8f730f6d086b860037ae991dff5f92b6839578b
+    commit: c8f730f6d086b860037ae991dff5f92b6839578b
+    blocker: null
+  P00-02:
+    title: Reproducible Python runtime and test environment
+    priority: P1
+    depends_on:
+    - P00-01
+    status: DONE
+    evidence:
+    - docs/verification/P00-02.md
+    - c4b5ac994589cacf0852e23fe9e744d2a9a7b8d1
+    - docs/verification/FINAL_GATE.md
+    commit: c4b5ac994589cacf0852e23fe9e744d2a9a7b8d1
+    blocker: null
+  P00-03:
+    title: Diagnose full-suite stall and existing regression
+    priority: P1
+    depends_on:
+    - P00-02
+    status: DONE
+    evidence:
+    - docs/verification/P00-03.md
+    - da452c4576dccf9c6cb7e08629b09d2d5bf6de89
+    - 919 passed, 3 skipped in 2171.21s
+    - 990 passed, 3 skipped, 1 failed in 2291.71s; logging isolation fixed, final
+      rerun pending
+    - docs/verification/FINAL_GATE.md
+    - 1089 passed, 3 skipped in 2000.73s, exit 0 at f7252e8
+    commit: da452c4576dccf9c6cb7e08629b09d2d5bf6de89
+    blocker: null
+  P00-04:
+    title: Quality gates and CI
+    priority: P1
+    depends_on:
+    - P00-02
+    - P00-03
+    status: DONE
+    evidence:
+    - docs/verification/P00-04.md
+    - 5610fbc
+    - lint debt gate exit 0 (1505 findings, no growth)
+    - full suite 990 passed/3 skipped/1 failed; final rerun pending
+    - docs/verification/FINAL_GATE.md
+    - 1089 passed, 3 skipped in 2000.73s, exit 0 at f7252e8
+    commit: 5610fbc
+    blocker: null
+  P01-01:
+    title: Authenticate local worker (SEC-01A)
+    priority: P0
+    depends_on:
+    - P00-01
+    - P00-02
+    status: DONE
+    evidence:
+    - docs/verification/P01-01.md
+    - 6bb8f3e0897fd2d3b6e33d394c41608e5f26d1aa
+    - b59233a
+    - 0d6f3723d0865cc32c5a3f57a7646ad348e9df06
+    - docs/verification/FINAL_GATE.md
+    commit: 0d6f3723d0865cc32c5a3f57a7646ad348e9df06
+    blocker: null
+  P01-02:
+    title: Registered-evidence authorization (SEC-01B)
+    priority: P0
+    depends_on:
+    - P01-01
+    status: DONE
+    evidence:
+    - docs/verification/P01-02.md
+    - 2cf6bde2ed9730da85a155e7839a47c5e574ff2d
+    - 78c27d3
+    commit: 78c27d3
+    blocker: null
+  P01-03:
+    title: Protect provider secrets and enforce consent
+    priority: P0
+    depends_on:
+    - P01-01
+    status: DONE
+    evidence:
+    - docs/verification/P01-03.md
+    - 21eb15b4786d17213eb1a69821ee9f4d5fbefac6
+    - 473da2e15bc4d309057a57e5340d869e58706ff9
+    commit: 473da2e15bc4d309057a57e5340d869e58706ff9
+    blocker: null
+  P01-04:
+    title: Independent evidence copy integrity
+    priority: P0
+    depends_on:
+    - P01-02
+    status: DONE
+    evidence:
+    - docs/verification/P01-04.md
+    - f0abe086532fcd0985d16eff00d6ca47ce0fcfea
+    commit: f0abe086532fcd0985d16eff00d6ca47ce0fcfea
+    blocker: null
+  P01-05:
+    title: Safe database backup and restore
+    priority: P0
+    depends_on:
+    - P00-02
+    status: DONE
+    evidence:
+    - docs/verification/P01-05.md
+    - 72064aafb692a0d28e3bf8688ac7472e843b0907
+    - 0108404
+    commit: 0108404
+    blocker: null
+  P01-06:
+    title: Enforce authorization at service boundaries
+    priority: P0
+    depends_on:
+    - P01-01
+    status: DONE
+    evidence:
+    - docs/verification/P01-06.md
+    - d88cc7a15bce3d9ead7a2917e4e2cee8f5e8c5d2
+    - 61b1e90
+    commit: 61b1e90
+    blocker: null
+  P01-07:
+    title: Contain unsafe AI context and unsupported answers
+    priority: P0
+    depends_on:
+    - P01-01
+    status: DONE
+    evidence:
+    - docs/verification/P01-07.md
+    - 2554afa94531b5b72fabcceb97adbfd31d943
+    - 484826d1642cea4bd330576e2c31f6e10dfc72fa
+    - fc74936
+    commit: fc74936
+    blocker: null
+  P01-08:
+    title: Authentication lifecycle and privacy baseline
+    priority: P1
+    depends_on:
+    - P01-06
+    status: DONE
+    evidence:
+    - docs/verification/P01-08.md
+    - 3b5165bcacec6107f478e62fd03131788acf43bd
+    - 14 auth-lifecycle tests passed; adjacent 25 + settings 38 passed
+    - password policy aligned to 12 characters by lead
+    - docs/verification/FINAL_GATE.md
+    - 1089 passed, 3 skipped in 2000.73s, exit 0 at f7252e8
+    commit: 3b5165bcacec6107f478e62fd03131788acf43bd
+    blocker: null
+  P02-01:
+    title: Complete case lifecycle and archive behavior
+    priority: P1
+    depends_on:
+    - P01-06
+    status: DONE
+    evidence:
+    - docs/verification/P02-01.md
+    - 0ca24c38d1f06bbef3e59618299420948cb7c841
+    - fc74936
+    commit: fc74936
+    blocker: null
+  P02-02:
+    title: Complete bulk intake and evidence lifecycle
+    priority: P1
+    depends_on:
+    - P01-04
+    - P01-06
+    - P02-01
+    status: DONE
+    evidence:
+    - docs/verification/P02-02.md
+    - 5360e68bfddcdca10ec4198bb069abeb4dbb2fe1
+    - 30 targeted tests passed; 80 adjacent regressions passed
+    - 27 combined tests passed after stale-test rewrite
+    - docs/verification/FINAL_GATE.md
+    - 1089 passed, 3 skipped in 2000.73s, exit 0 at f7252e8
+    commit: 5360e68bfddcdca10ec4198bb069abeb4dbb2fe1
+    blocker: null
+  P02-03:
+    title: Validate image readers and filesystem matrix
+    priority: P1
+    depends_on:
+    - P01-02
+    - P02-02
+    status: REVIEW
+    evidence:
+    - docs/verification/P02-03.md
+    - f2614ce7d1c1059cef36eeb23b6336120ad6686c
+    - 48 matrix tests passed; 17 adjacent tests passed
+    - 114 passed, 2 skipped after lead suffix/EWF fixes
+    commit: f2614ce7d1c1059cef36eeb23b6336120ad6686c
+    blocker: EWF and several filesystem fixtures unavailable; see D-2026-11-27-011.
+  P02-04:
+    title: Examination queue, coverage and recovery
+    priority: P1
+    depends_on:
+    - P02-03
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P02-05:
+    title: Deleted-file examination and honest recovery scope
+    priority: P1
+    depends_on:
+    - P02-03
+    - P02-04
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P03-01:
+    title: Validate existing text, PDF, Office and contact extractors
+    priority: P1
+    depends_on:
+    - P02-04
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P03-02:
+    title: Structured browser, SQLite, registry and event artifacts
+    priority: P1
+    depends_on:
+    - P03-01
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P03-03:
+    title: Email, attachments and remaining document formats
+    priority: P1
+    depends_on:
+    - P03-01
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P03-04:
+    title: Image metadata and OCR
+    priority: P1
+    depends_on:
+    - P03-01
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P03-05:
+    title: Audio/video metadata and transcription
+    priority: P1
+    depends_on:
+    - P03-01
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P04-01:
+    title: Repair FTS query syntax and search failure reporting
+    priority: P1
+    depends_on:
+    - P01-06
+    - P03-01
+    status: IN_PROGRESS
+    evidence:
+    - 'Implementation-first: search error and syntax handling edited; unverified.'
+    commit: null
+    blocker: null
+  P04-02:
+    title: Reliable embeddings, index lifecycle and hybrid retrieval
+    priority: P1
+    depends_on:
+    - P04-01
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P04-03:
+    title: Reproducible retrieval benchmark
+    priority: P1
+    depends_on:
+    - P04-02
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P05-01:
+    title: Grounded context, citation and claim support
+    priority: P1
+    depends_on:
+    - P01-07
+    - P04-02
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P05-02:
+    title: AI model lifecycle, errors and investigator workflow
+    priority: P1
+    depends_on:
+    - P01-03
+    - P05-01
+    status: IN_PROGRESS
+    evidence:
+    - 'Implementation-first: exposed Save as Draft Finding; GUI workflow unverified.'
+    - '2026-11-28: native Windows synthetic case-chat smoke passed with a mocked named cloud endpoint; see docs/verification/P05-02.md.'
+    commit: null
+    blocker: null
+  P05-03:
+    title: End-to-end AI accuracy and refusal evaluation
+    priority: P1
+    depends_on:
+    - P05-02
+    - P04-03
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P06-01:
+    title: Entity extraction, normalization and identity review
+    priority: P1
+    depends_on:
+    - P03-01
+    - P04-02
+    status: IN_PROGRESS
+    evidence:
+    - '2026-11-28: source inspection and git diff --check only for persisted, scoped cloud passage analysis and candidate findings. Runtime behavior not tested.'
+    - 'Working tree: synthetic in-memory cross-source review with a mocked provider produced one unverified draft linked to two artifacts and did not duplicate it on another scan. Live-provider and desktop acceptance remain open.'
+  - 'Phase 00 closeout: data-dir authority and git publication remain blocked; direct factual answer fast path added (app/ai/direct_answers.py).'
+  - 'Batch 02: in-batch embedding deduplication implemented in app/ai/embeddings.py::embed_texts (unique inputs embedded once, vectors mapped back to all occurrences). Persistent content-addressed cache and migration deferred.'
+  - 'Batch 03: persistent case-scoped embedding cache implemented: app/ai/embedding_cache.py model, migration 010, cache lookup/persist wired into embed_texts (session+case_id optional).'
+  - 'Core intelligence integration: CaseMemory model + migration 011; Remember/Correct flows create structured memory and run targeted correlation producing draft leads; active memory surfaced in AI Analysis.'
+  - 'Progressive loop completed: active memory injected into AI reasoning context; new evidence triggers memory correlation at examination completion; corrections supersede memory and flag dependent leads.'
+  - 'Continuation checkpoint 2026-11-29: remaining production work includes incremental graph, cloud concurrency, autonomous analysis depth, investigation agent, graph/timeline/geo UI, anomaly/credentials/watchlists/comparison, extended extraction, security hardening, deployment. Execution limits prevent full completion; checkpoint saved.'
+    commit: d5f9e53a14ae761d82c6946b896fecff8afba583
+    blocker: 'Runtime acceptance intentionally not run at the request of the owner.'
+  P06-02:
+    title: Evidence-backed interactive knowledge graph
+    priority: P1
+    depends_on:
+    - P06-01
+    status: IN_PROGRESS
+    evidence:
+    - 'Implementation-first: case-scoped relationship graph added; native GUI and source drill-down unverified.'
+    commit: null
+    blocker: null
+  P06-03:
+    title: Complete timeline and event correlation
+    priority: P1
+    depends_on:
+    - P03-02
+    - P06-01
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P07-01:
+    title: Anomaly detection and entropy analysis
+    priority: P1
+    depends_on:
+    - P03-01
+    - P06-03
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P07-02:
+    title: Credential discovery and review
+    priority: P1
+    depends_on:
+    - P03-01
+    - P01-06
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P07-03:
+    title: Case keyword watchlists
+    priority: P1
+    depends_on:
+    - P04-02
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P07-04:
+    title: Evidence-backed contradiction detection
+    priority: P1
+    depends_on:
+    - P05-01
+    - P06-01
+    - P06-03
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P07-05:
+    title: Offline Geo Map and geographic evidence
+    priority: P1
+    depends_on:
+    - P03-04
+    - P06-01
+    status: IN_PROGRESS
+    evidence:
+    - 'Implementation-first: offline source-backed text-coordinate inspector added; unverified, not a map.'
+    commit: null
+    blocker: 'No verified local map assets or EXIF/IP coordinate pipeline; text-coordinate inspector is unverified and not a map.'
+  P07-06:
+    title: Artifact comparison and entity/case briefing
+    priority: P2
+    depends_on:
+    - P06-01
+    - P04-02
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P08-01:
+    title: Investigation notes and finding lifecycle
+    priority: P1
+    depends_on:
+    - P01-06
+    - P05-02
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P08-02:
+    title: Consistent evidence removal, findings and reports
+    priority: P1
+    depends_on:
+    - P02-02
+    - P08-01
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P08-03:
+    title: Complete audit and custody event coverage
+    priority: P1
+    depends_on:
+    - P01-06
+    - P08-01
+    - P08-02
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P08-04:
+    title: Case bundle import/export and safe migrations
+    priority: P1
+    depends_on:
+    - P02-01
+    - P08-02
+    - P08-03
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P08-05:
+    title: Tamper-evident audit and report integrity
+    priority: P2
+    depends_on:
+    - P08-03
+    - P08-04
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P09-01:
+    title: Forensic performance baseline
+    priority: P1
+    depends_on:
+    - P02-04
+    - P03-05
+    - P04-03
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P09-02:
+    title: Bound memory and optimize bottlenecks
+    priority: P1
+    depends_on:
+    - P09-01
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P09-03:
+    title: Hardware and storage monitoring
+    priority: P1
+    depends_on:
+    - P09-01
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P10-01:
+    title: Repair existing GUI regressions and thread lifecycle
+    priority: P1
+    depends_on:
+    - P00-03
+    - P01-06
+    status: DONE
+    evidence:
+    - docs/verification/P10-01.md
+    - c676c36b23ab5e2fe1fced487032cdb007ca7c7d
+    - 12 new tests passed; 77 Qt-targeted passed; 34 GUI-adjacent passed
+    - docs/verification/FINAL_GATE.md
+    - 1089 passed, 3 skipped in 2000.73s, exit 0 at f7252e8
+    commit: c676c36b23ab5e2fe1fced487032cdb007ca7c7d
+    blocker: null
+  P10-02:
+    title: Consistent case-centric navigation and truthful states
+    priority: P1
+    depends_on:
+    - P06-02
+    - P06-03
+    - P07-05
+    - P08-04
+    - P09-03
+    - P10-01
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P10-03:
+    title: Native Windows visual and accessibility acceptance
+    priority: P1
+    depends_on:
+    - P10-02
+    status: PLANNED
+    evidence:
+    - '2026-11-28: native Windows navigation smoke opened all global/case pages and five Settings panes at 125% Qt scaling. Full visual and accessibility gate remains planned.'
+    commit: null
+    blocker: null
+  P11-01:
+    title: Reliable setup, launcher and shutdown
+    priority: P1
+    depends_on:
+    - P00-02
+    - P01-01
+    - P10-01
+    status: IN_PROGRESS
+    evidence: []
+    commit: null
+    blocker: null
+  P11-02:
+    title: Offline assets and Windows installer
+    priority: P1
+    depends_on:
+    - P11-01
+    - P03-04
+    - P03-05
+    - P07-05
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P11-03:
+    title: Clean install, upgrade and uninstall acceptance
+    priority: P1
+    depends_on:
+    - P11-02
+    - P08-04
+    - P10-03
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P12-01:
+    title: Full GUI-driven synthetic investigation
+    priority: P1
+    depends_on:
+    - P00-04
+    - P02-05
+    - P03-02
+    - P03-03
+    - P05-03
+    - P06-03
+    - P07-01
+    - P07-02
+    - P07-03
+    - P07-04
+    - P07-05
+    - P07-06
+    - P08-05
+    - P09-02
+    - P10-03
+    - P11-03
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P12-02:
+    title: Final requirements, security and evaluation review
+    priority: P1
+    depends_on:
+    - P12-01
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+  P12-03:
+    title: Release documentation and final-year deliverables
+    priority: P1
+    depends_on:
+    - P12-02
+    status: PLANNED
+    evidence: []
+    commit: null
+    blocker: null
+last_audit_checks:
+  compileall: exit 0
+  portable_subset: 41 passed
+  offscreen_gui_subset: 15 passed
+  full_suite: 1089 passed, 3 skipped in 2000.73s at f7252e8, exit 0
+  ruff: 1505 findings recorded as baseline; no-new-debt gate exit 0
+  end_to_end: isolated text service workflow only; no isolated local AI run; full
+    GUI disk-image workflow not demonstrated
+  worker_auth: health 200, no-token 401, valid-token 200, arbitrary path 403
+  routing: 32 deterministic checks passed; live hook/skill evidence and cold/warm
+    latency recorded in docs/verification/OPENCODE_WORKFLOW.md
+  image_readers: FAT12/FAT32 + MBR/GPT + segmented RAW validated natively; EWF and
+    FAT16/NTFS/exFAT/ext unverified
+last_verified_update: '2026-11-27: frozen-tree gate green at f7252e8; P00-03/P00-04/P01-08/P02-02/P10-01
+  DONE; P00-02/P01-01 rechecked; P11-01 started'
+approved_deferrals: []
+scope_decisions_path: docs/DECISIONS.md
+canonical_files:
+  plan: docs/MASTER_IMPLEMENTATION_PLAN.md
+  ledger: PROJECT_STATE.yaml
+  decisions: docs/DECISIONS.md
+  source_index: docs/FILE_INDEX.md
+  verification_dir: docs/verification/
+  opencode_workflow: docs/OPENCODE_WORKFLOW.md

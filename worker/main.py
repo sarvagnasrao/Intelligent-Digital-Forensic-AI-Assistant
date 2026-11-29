@@ -2985,11 +2985,30 @@ _cloud_passage_semaphore: asyncio.Semaphore | None = None
 _CLOUD_PASSAGE_CONCURRENCY = 2
 
 
+def _worker_cloud_concurrency() -> int:
+    """Read the configured provider budget from the trusted provider config."""
+    try:
+        value = int(os.getenv("IDFA_WORKER_CLOUD_CONCURRENCY", "0") or 0)
+        if value > 0:
+            return max(1, min(value, 8))
+        _, text = _read_provider_config()
+        document = _load_named_provider_document(text)
+        analysis = document.get("analysis")
+        if isinstance(analysis, dict):
+            value = int(analysis.get("cloud_max_concurrency", 2) or 2)
+            return max(1, min(value, 8))
+    except Exception:
+        pass
+    return _CLOUD_PASSAGE_CONCURRENCY
+
+
 def _cloud_passage_slot():
     """Bounded worker-side concurrency for cloud provider requests."""
-    global _cloud_passage_semaphore
-    if _cloud_passage_semaphore is None:
-        _cloud_passage_semaphore = asyncio.Semaphore(_CLOUD_PASSAGE_CONCURRENCY)
+    global _cloud_passage_semaphore, _CLOUD_PASSAGE_CONCURRENCY
+    limit = _worker_cloud_concurrency()
+    if _cloud_passage_semaphore is None or _CLOUD_PASSAGE_CONCURRENCY != limit:
+        _cloud_passage_semaphore = asyncio.Semaphore(limit)
+        _CLOUD_PASSAGE_CONCURRENCY = limit
     return _cloud_passage_semaphore
 
 

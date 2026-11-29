@@ -503,7 +503,9 @@ class AnalysisService:
                 stage_failures.append("watchlists")
             try:
                 from app.analysis.contradiction_service import ContradictionService
-                ContradictionService(self.session).detect(job.case_id)
+                ContradictionService(self.session).detect(
+                    job.case_id, affected_artifact_ids={a.id for a in artifacts}
+                )
                 self.session.commit()
             except Exception as exc:
                 self.session.rollback()

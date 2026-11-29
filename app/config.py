@@ -329,6 +329,7 @@ class AnalysisConfig(BaseModel):
     cloud_max_concurrency: int = 2
     cloud_requests_per_minute: int = 0  # 0 disables proactive pacing
     cloud_max_retries: int = 3
+    cloud_max_retry_delay: int = 60
 
     build_timeline: bool = True
     build_relationships: bool = True

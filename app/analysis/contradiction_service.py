@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from itertools import combinations
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.analysis.models import ContradictionObservation
@@ -15,10 +15,12 @@ class ContradictionService:
     def __init__(self, session: Session):
         self.session = session
 
-    def detect(self, case_id: int) -> int:
+    def detect(self, case_id: int, affected_artifact_ids: set[int] | None = None) -> int:
         artifacts = list(self.session.execute(
             select(Artifact).where(Artifact.case_id == case_id)
         ).scalars().all())
+        if affected_artifact_ids:
+            artifacts = [a for a in artifacts if a.id in affected_artifact_ids]
         entities_by_artifact = {}
         for artifact in artifacts:
             rows = list(self.session.execute(
@@ -26,11 +28,17 @@ class ContradictionService:
             ).scalars().all())
             entities_by_artifact[artifact.id] = rows
 
-        # Preserve reviewed observations; only remove pending ones for re-evaluation
-        self.session.execute(delete(ContradictionObservation).where(
-            ContradictionObservation.case_id == case_id,
-            ContradictionObservation.review_status == "pending",
-        ))
+        # Non-destructive: only invalidate pending observations whose source
+        # artifacts are affected, never reviewed/confirmed/rejected records.
+        if affected_artifact_ids:
+            self.session.execute(delete(ContradictionObservation).where(
+                ContradictionObservation.case_id == case_id,
+                ContradictionObservation.review_status == "pending",
+                or_(
+                    ContradictionObservation.left_artifact_id.in_(affected_artifact_ids),
+                    ContradictionObservation.right_artifact_id.in_(affected_artifact_ids),
+                ),
+            ))
         written = 0
         # Group artifacts by shared entity value to avoid quadratic scans.
         value_to_artifacts: dict[str, set[int]] = {}
@@ -38,14 +46,16 @@ class ContradictionService:
             for entity in entities_by_artifact.get(artifact.id, []):
                 value_to_artifacts.setdefault(entity.value, set()).add(artifact.id)
 
+        # Bounded candidate generation: each artifact is compared with a
+        # sliding window of neighbours. All artifacts are covered, no group
+        # member is silently dropped, and cost stays O(n * window).
         candidate_pairs: set[tuple[int, int]] = set()
+        window = 50
         for value, ids in value_to_artifacts.items():
             ids = sorted(ids)
-            if len(ids) > 20:  # bounded candidate generation for large groups
-                ids = ids[:20]
-            for i in range(len(ids)):
-                for j in range(i + 1, len(ids)):
-                    candidate_pairs.add((ids[i], ids[j]))
+            for i, left in enumerate(ids):
+                for right in ids[i + 1:i + 1 + window]:
+                    candidate_pairs.add((left, right))
 
         artifact_map = {a.id: a for a in artifacts}
         for left_id, right_id in candidate_pairs:

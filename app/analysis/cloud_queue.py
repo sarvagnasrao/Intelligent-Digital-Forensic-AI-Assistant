@@ -731,15 +731,20 @@ class CloudAnalysisRun:
         self, passage: CloudAnalysisPassage, exc: CloudAnalysisError,
     ) -> dict:
         passage.attempts += 1
-        delay = exc.retry_after_seconds
-        if delay is not None:
-            self.job.cloud_retry_at = _retry_at(delay)
-            if passage.attempts < MAX_ATTEMPTS:
-                self._record(passage, "retry_wait")
-                return self._finish(
-                    AnalysisJobStatus.PENDING, "cloud_retry_wait",
-                    "Cloud provider requested a retry delay. " + self._progress_message(),
-                )
+        from app.analysis.cloud_scheduler import backoff_delay
+        delay = backoff_delay(passage.attempts, exc.retry_after_seconds)
+        config = get_config()
+        try:
+            max_attempts = max(1, min(int(getattr(config.analysis, "cloud_max_retries", 3) or 3), 10))
+        except (TypeError, ValueError):
+            max_attempts = MAX_ATTEMPTS
+        self.job.cloud_retry_at = _retry_at(delay)
+        if passage.attempts < max_attempts:
+            self._record(passage, "retry_wait")
+            return self._finish(
+                AnalysisJobStatus.PENDING, "cloud_retry_wait",
+                f"Cloud provider retry scheduled in {delay}s. " + self._progress_message(),
+            )
         self._record(passage, "provider_error")
         return self._finish(
             AnalysisJobStatus.FAILED, "cloud_failed", f"{exc} {self._progress_message()}",

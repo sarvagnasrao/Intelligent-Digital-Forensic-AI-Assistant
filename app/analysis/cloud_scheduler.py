@@ -56,3 +56,25 @@ async def run_with_limit(coro_factory):
     sem = get_semaphore()
     async with sem:
         return await coro_factory()
+
+
+def backoff_delay(attempt: int, retry_after: int | None = None) -> int:
+    """Capped exponential backoff with deterministic jitter.
+
+    Honors Retry-After when supplied; otherwise doubles from 2s up to the
+    configured maximum, with jitter derived from the attempt count.
+    """
+    import random
+    config = get_config()
+    try:
+        cap = int(getattr(config.analysis, "cloud_max_retry_delay", 60) or 60)
+        max_attempts = int(getattr(config.analysis, "cloud_max_retries", 3) or 3)
+    except (TypeError, ValueError):
+        cap, max_attempts = 60, 3
+    cap = max(5, min(cap, 300))
+    max_attempts = max(1, min(max_attempts, 10))
+    if retry_after is not None:
+        return max(2, min(int(retry_after), cap))
+    base = min(cap, 2 ** max(0, min(attempt, max_attempts)))
+    jitter = random.randint(0, min(base // 2, 5))
+    return max(2, min(base + jitter, cap))

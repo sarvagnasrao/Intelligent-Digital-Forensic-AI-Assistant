@@ -254,6 +254,14 @@ class RelationshipBuilder:
             stats.duplicates = len(duplicates)
             pairs.update(duplicates)
 
+        # Only load existing edges touching the affected neighbourhood.
+        affected_values = set(values)
+        affected_values.update(
+            str(row.artifact_id).lower() for row in self.session.execute(
+                select(Artifact.artifact_id).where(Artifact.id.in_(affected))
+            ).all()
+        )
+        from sqlalchemy import or_
         existing = {
             _pair_key(
                 row.kind,
@@ -262,7 +270,11 @@ class RelationshipBuilder:
             ): row
             for row in self.session.execute(
                 select(EntityRelationship).where(
-                    EntityRelationship.case_id == self.case_id
+                    EntityRelationship.case_id == self.case_id,
+                    or_(
+                        EntityRelationship.left_value.in_(list(affected_values)[:400]),
+                        EntityRelationship.right_value.in_(list(affected_values)[:400]),
+                    ),
                 )
             ).scalars()
         }

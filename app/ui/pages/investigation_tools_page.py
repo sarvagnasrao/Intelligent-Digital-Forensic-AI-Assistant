@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 from app.ui.base import ResponsivePage
 from app.ui.theme.tokens import Color, Spacing, Typography
 from PySide6.QtGui import QFont
+from sqlalchemy import select
 
 
 class InvestigationToolsPage(ResponsivePage):
@@ -87,10 +88,102 @@ class InvestigationToolsPage(ResponsivePage):
         layout = QVBoxLayout(w)
         self.leads_list = QListWidget()
         layout.addWidget(self.leads_list, 1)
-        btn = QPushButton("Refresh leads")
-        btn.clicked.connect(self._refresh_leads)
-        layout.addWidget(btn)
+        row = QHBoxLayout()
+        for label, handler in (
+            ("Refresh", self._refresh_leads),
+            ("Move to review", self._lead_to_review),
+            ("Verify", self._lead_verify),
+            ("Reject", self._lead_reject),
+            ("Reopen", self._lead_reopen),
+        ):
+            b = QPushButton(label)
+            b.clicked.connect(handler)
+            row.addWidget(b)
+        layout.addLayout(row)
+        self.lead_detail = QTextEdit()
+        self.lead_detail.setReadOnly(True)
+        self.lead_detail.setMaximumHeight(160)
+        self.lead_detail.setPlaceholderText("Select a lead to inspect its description and supporting artifacts.")
+        layout.addWidget(self.lead_detail)
+        self.leads_list.currentItemChanged.connect(self._on_lead_selected)
         return w
+
+    def _selected_lead(self):
+        item = self.leads_list.currentItem()
+        if item is None:
+            return None
+        return item.data(Qt.UserRole)
+
+    def _on_lead_selected(self, *_args):
+        pk = self._selected_lead()
+        if pk is None or self._case_id is None:
+            self.lead_detail.clear()
+            return
+        reader = self._reader()
+        if reader is None:
+            return
+        user, session = reader
+        try:
+            from app.findings.models import Finding, FindingArtifactLink
+            from app.artifacts.models import Artifact
+            f = session.get(Finding, pk)
+            if f is None or f.case_id != self._case_id:
+                self.lead_detail.clear()
+                return
+            links = session.execute(
+                select(FindingArtifactLink).where(FindingArtifactLink.finding_id == pk)
+            ).scalars().all()
+            artifacts = [session.get(Artifact, l.artifact_id) for l in links]
+            lines = [f"Title: {f.title}", f"Status: {f.status.value}", f"Origin: {f.origin.value}", "", f.description or ""]
+            lines.append("")
+            lines.append("Supporting artifacts:")
+            for a in artifacts:
+                if a is not None:
+                    lines.append(f"  - {a.name} ({a.artifact_id})")
+            self.lead_detail.setPlainText("\n".join(lines))
+        except Exception as exc:
+            self.lead_detail.setPlainText(f"Error: {exc}")
+        finally:
+            session.close()
+
+    def _lead_status_change(self, status):
+        pk = self._selected_lead()
+        if pk is None:
+            return
+        inv = self._investigator()
+        if inv is None:
+            return
+        user, session = inv
+        try:
+            from app.findings.models import Finding, FindingStatus
+            f = session.get(Finding, pk)
+            if f is None or f.case_id != self._case_id:
+                return
+            f.status = status
+            session.flush()
+            session.commit()
+            self._refresh_leads()
+        except Exception as exc:
+            session.rollback()
+            QMessageBox.warning(self, "Lead review", str(exc))
+        finally:
+            session.close()
+
+    def _lead_to_review(self):
+        from app.findings.models import FindingStatus
+        self._lead_status_change(FindingStatus.UNDER_REVIEW)
+
+    def _lead_verify(self):
+        from app.findings.models import FindingStatus
+        self._lead_status_change(FindingStatus.VERIFIED)
+
+    def _lead_reject(self):
+        from app.findings.models import FindingStatus
+        self._lead_status_change(FindingStatus.REJECTED)
+
+    def _lead_reopen(self):
+        from app.findings.models import FindingStatus
+        self._lead_status_change(FindingStatus.DRAFT)
 
     def _refresh_leads(self):
         if self._case_id is None:

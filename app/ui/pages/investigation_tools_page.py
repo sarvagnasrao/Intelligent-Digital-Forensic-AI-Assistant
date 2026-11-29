@@ -53,9 +53,19 @@ class InvestigationToolsPage(ResponsivePage):
         layout = QVBoxLayout(w)
         self.leads_list = QListWidget()
         layout.addWidget(self.leads_list, 1)
-        btn = QPushButton("Refresh leads")
-        btn.clicked.connect(self._refresh_leads)
-        layout.addWidget(btn)
+        row = QHBoxLayout()
+        refresh_btn = QPushButton("Refresh")
+        refresh_btn.clicked.connect(self._refresh_leads)
+        review_btn = QPushButton("Move to review")
+        review_btn.clicked.connect(lambda: self._review_selected_lead("review"))
+        verify_btn = QPushButton("Verify finding")
+        verify_btn.clicked.connect(lambda: self._review_selected_lead("verify"))
+        reject_btn = QPushButton("Reject finding")
+        reject_btn.setProperty("danger", True)
+        reject_btn.clicked.connect(lambda: self._review_selected_lead("reject"))
+        for button in (refresh_btn, review_btn, verify_btn, reject_btn):
+            row.addWidget(button)
+        layout.addLayout(row)
         return w
 
     def _refresh_leads(self):
@@ -72,7 +82,7 @@ class InvestigationToolsPage(ResponsivePage):
                 self._authorize_case(session)
                 rows = session.scalars(select(Finding).where(Finding.case_id == self._case_id).order_by(Finding.id.desc())).all()
                 for f in rows:
-                    item = QListWidgetItem(f"[{f.status.value}] {f.title}")
+                    item = QListWidgetItem(f"[{f.status.value}] {f.finding_id} — {f.title}")
                     item.setData(Qt.UserRole, f.id)
                     self.leads_list.addItem(item)
             finally:
@@ -80,17 +90,68 @@ class InvestigationToolsPage(ResponsivePage):
         except Exception as exc:
             self.leads_list.addItem(QListWidgetItem(f"Error: {exc}"))
 
+    def _review_selected_lead(self, action: str):
+        item = self.leads_list.currentItem()
+        finding_id = item.data(Qt.UserRole) if item is not None else None
+        if finding_id is None:
+            QMessageBox.information(self, "Investigative leads", "Select a finding first.")
+            return
+        if action in {"verify", "reject"}:
+            verb = "verify" if action == "verify" else "reject"
+            answer = QMessageBox.question(
+                self, "Confirm investigator decision",
+                f"Are you sure you want to {verb} this finding? This records an investigator decision.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            from app.db.session import get_session_factory
+            from app.findings.models import FindingStatus
+            from app.findings.service import FindingService
+
+            session = get_session_factory()()
+            try:
+                actor = self._authorize_case(session, write=True)
+                service = FindingService(session)
+                if action == "review":
+                    service.update_finding(
+                        finding_id, status=FindingStatus.UNDER_REVIEW, updated_by=actor
+                    )
+                elif action == "verify":
+                    service.verify_finding(
+                        finding_id, actor, notes="Verified by investigator in Investigation Tools."
+                    )
+                elif action == "reject":
+                    service.reject_finding(
+                        finding_id, actor, notes="Rejected by investigator in Investigation Tools."
+                    )
+                else:
+                    raise ValueError("Unsupported finding action.")
+                session.commit()
+            finally:
+                session.close()
+            self._refresh_leads()
+        except Exception as exc:
+            QMessageBox.warning(self, "Finding review", f"Could not update the selected finding: {exc}")
+
     def _build_memory_tab(self):
         w = QWidget()
         layout = QVBoxLayout(w)
         self.memory_list = QListWidget()
         layout.addWidget(self.memory_list, 1)
         self.memory_input = QLineEdit()
-        self.memory_input.setPlaceholderText("Correction text...")
+        self.memory_input.setPlaceholderText("Corrected information for the selected memory...")
         layout.addWidget(self.memory_input)
-        btn = QPushButton("Refresh memory")
-        btn.clicked.connect(self._refresh_memory)
-        layout.addWidget(btn)
+        row = QHBoxLayout()
+        refresh_btn = QPushButton("Refresh memory")
+        refresh_btn.clicked.connect(self._refresh_memory)
+        correct_btn = QPushButton("Apply correction to selected memory")
+        correct_btn.clicked.connect(self._submit_memory_correction)
+        row.addWidget(refresh_btn)
+        row.addWidget(correct_btn)
+        layout.addLayout(row)
         return w
 
     def _refresh_memory(self):
@@ -106,11 +167,34 @@ class InvestigationToolsPage(ResponsivePage):
                 self._authorize_case(session)
                 rows = session.scalars(select(CaseMemory).where(CaseMemory.case_id == self._case_id).order_by(CaseMemory.id.desc())).all()
                 for m in rows:
-                    self.memory_list.addItem(QListWidgetItem(f"[{m.status}] {m.memory_type}: {m.content[:120]}"))
+                    item = QListWidgetItem(f"#{m.id} [{m.status}] {m.memory_type}: {m.content[:120]}")
+                    item.setData(Qt.UserRole, m.id)
+                    self.memory_list.addItem(item)
             finally:
                 session.close()
         except Exception as exc:
             self.memory_list.addItem(QListWidgetItem(f"Error: {exc}"))
+
+    def _submit_memory_correction(self):
+        item = self.memory_list.currentItem()
+        memory_id = item.data(Qt.UserRole) if item is not None else None
+        correction = self.memory_input.text().strip()
+        actor = self.nav.get_current_user() if self.nav and callable(
+            getattr(self.nav, "get_current_user", None)
+        ) else None
+        if memory_id is None:
+            QMessageBox.information(self, "Case memory", "Select the memory you want to correct.")
+            return
+        if not correction:
+            QMessageBox.warning(self, "Case memory", "Enter the corrected information.")
+            return
+        ai_page = getattr(self.nav, "ai_page", None)
+        if ai_page is None or not callable(getattr(ai_page, "_handle_correction", None)):
+            QMessageBox.warning(self, "Case memory", "The AI Analysis correction handler is unavailable.")
+            return
+        ai_page._handle_correction(f"Correct #{memory_id}: {correction}", actor)
+        self.memory_input.clear()
+        self._refresh_memory()
 
     def _build_watchlists_tab(self):
         w = QWidget()
@@ -222,7 +306,7 @@ class InvestigationToolsPage(ResponsivePage):
         row = QHBoxLayout()
         export_btn = QPushButton("Export case bundle")
         export_btn.clicked.connect(self._export_bundle)
-        import_btn = QPushButton("Validate/import bundle")
+        import_btn = QPushButton("Validate bundle (no restoration)")
         import_btn.clicked.connect(self._import_bundle)
         row.addWidget(export_btn)
         row.addWidget(import_btn)
@@ -244,11 +328,17 @@ class InvestigationToolsPage(ResponsivePage):
             from app.cases.bundle_service import CaseBundleService
             session = get_session_factory()()
             try:
-                self._authorize_case(session)
-                out = CaseBundleService(session).export_case(self._case_id, __import__("pathlib").Path(path))
+                actor = self._authorize_case(session)
+                out = CaseBundleService(session).export_case(
+                    self._case_id, __import__("pathlib").Path(path), actor=actor
+                )
+                session.commit()
             finally:
                 session.close()
-            self.bundle_output.setPlainText(f"Exported bundle to {out}")
+            self.bundle_output.setPlainText(
+                f"Exported integrity-checked metadata bundle to {out}. "
+                "Original evidence files are not embedded; relink and re-verify them after restoration."
+            )
         except Exception as exc:
             QMessageBox.warning(self, "Bundle", str(exc))
 
@@ -259,12 +349,30 @@ class InvestigationToolsPage(ResponsivePage):
             return
         try:
             from app.db.session import get_session_factory
+            from app.auth.service import AuthService
             from app.cases.bundle_service import CaseBundleService
             session = get_session_factory()()
             try:
-                result = CaseBundleService(session).import_case(__import__("pathlib").Path(path))
+                actor = self.nav.get_current_user() if self.nav and callable(
+                    getattr(self.nav, "get_current_user", None)
+                ) else None
+                AuthService(session).require_active_actor(actor)
+                result = CaseBundleService.validate_bundle(__import__("pathlib").Path(path))
             finally:
                 session.close()
-            self.bundle_output.setPlainText(str(result))
+            counts = "\\n".join(
+                f"{name}: {count}" for name, count in sorted(result["record_counts"].items())
+            )
+            self.bundle_output.setPlainText(
+                f"Bundle integrity: VALID\\n"
+                f"Source case: {result.get('source_case_id')} — {result.get('title')}\\n"
+                f"Records: {result['record_count']}\\n"
+                f"Evidence metadata: {result['evidence_count']}\\n"
+                f"Artifacts: {result['artifact_count']}\\n"
+                f"Findings: {result['finding_count']}\\n\\n"
+                f"{counts}\\n\\n"
+                "Validation only: no database records were restored. "
+                "Original evidence files are not included and must be relinked and re-verified."
+            )
         except Exception as exc:
             QMessageBox.warning(self, "Bundle", str(exc))

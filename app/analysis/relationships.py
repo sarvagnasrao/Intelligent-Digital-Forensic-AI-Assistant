@@ -224,16 +224,28 @@ class RelationshipBuilder:
         if not affected:
             return stats
 
-        all_entities = list(
+        # Bounded neighbourhood retrieval: only affected artifacts and their
+        # direct neighbours, not the entire case graph.
+        affected_entities = list(
             self.session.execute(
-                select(Entity).where(Entity.case_id == self.case_id)
+                select(Entity).where(
+                    Entity.case_id == self.case_id,
+                    Entity.artifact_id.in_(affected),
+                )
             ).scalars()
         )
-        affected_keys = {_key(entity) for entity in all_entities if entity.artifact_id in affected}
-        neighborhood = {entity.artifact_id for entity in all_entities if _key(entity) in affected_keys}
-        neighborhood |= affected
-        if not neighborhood:
-            neighborhood = affected
+        affected_keys = {_key(entity) for entity in affected_entities}
+        neighborhood = set(affected)
+        if affected_keys:
+            # Indexed query for entities sharing any affected normalized value.
+            values = {key[1] for key in affected_keys}
+            neighbor_artifacts = self.session.execute(
+                select(Entity.artifact_id).where(
+                    Entity.case_id == self.case_id,
+                    Entity.normalized_value.in_(list(values)[:200]),
+                )
+            ).scalars().all()
+            neighborhood.update(int(a) for a in neighbor_artifacts if a is not None)
 
         entity_pairs, artifact_pairs = self._collect_pairs(stats, allowed_artifacts=neighborhood)
         pairs: dict[tuple, dict] = {**entity_pairs, **artifact_pairs}

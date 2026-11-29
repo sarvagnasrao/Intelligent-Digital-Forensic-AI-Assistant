@@ -136,6 +136,25 @@ class InvestigationToolsPage(ResponsivePage):
             artifacts = [session.get(Artifact, l.artifact_id) for l in links]
             lines = [f"Title: {f.title}", f"Status: {f.status.value}", f"Origin: {f.origin.value}", "", f.description or ""]
             lines.append("")
+            lines.append("Review history:")
+            if f.verified_at is not None:
+                reviewer = session.get(__import__("app.auth.models", fromlist=["User"]).User, f.verified_by_id)
+                lines.append(f"  - Reviewed {f.verified_at.isoformat()} by {getattr(reviewer, 'username', 'unknown')} — status {f.status.value}")
+                if f.verification_notes:
+                    lines.append(f"    Notes: {f.verification_notes}")
+            else:
+                lines.append("  - No recorded review")
+            lines.append("Reconsiderations:")
+            from app.analysis.models import LeadReconsideration
+            reconsiderations = session.execute(
+                select(LeadReconsideration).where(LeadReconsideration.finding_id == pk).order_by(LeadReconsideration.id)
+            ).scalars().all()
+            if reconsiderations:
+                for rec in reconsiderations:
+                    lines.append(f"  - {rec.outcome}: {rec.reason} ({rec.created_at.isoformat()})")
+            else:
+                lines.append("  - None")
+            lines.append("")
             lines.append("Supporting artifacts:")
             for a in artifacts:
                 if a is not None:

@@ -290,6 +290,31 @@ class ContradictionObservation(Base):
     __table_args__ = (Index("ix_contradiction_case", "case_id"),)
 
 
+class RelationshipSupport(Base):
+    """Normalized source-support references for an EntityRelationship."""
+
+    __tablename__ = "relationship_supports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    relationship_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("entity_relationships.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    artifact_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("artifacts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    evidence_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("evidence.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_rel_support_rel", "relationship_id"),
+        Index("ix_rel_support_artifact", "artifact_id"),
+        Index("ix_rel_support_evidence", "evidence_id"),
+    )
+
 class CloudAnalysisCache(Base):
     __tablename__ = "cloud_analysis_cache"
 

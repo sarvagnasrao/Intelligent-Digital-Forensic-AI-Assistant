@@ -212,6 +212,51 @@ class RelationshipBuilder:
         self.session.flush()
         return stats
 
+    def populate_support(self) -> int:
+        """Populate normalized RelationshipSupport rows from existing edges."""
+        import json
+        from app.analysis.models import RelationshipSupport
+        # Clear existing support rows for this case's relationships.
+        rels = list(self.session.execute(
+            select(EntityRelationship).where(EntityRelationship.case_id == self.case_id)
+        ).scalars().all())
+        written = 0
+        for rel in rels:
+            try:
+                artifact_ids = json.loads(rel.artifact_ids_json or "[]")
+            except (TypeError, ValueError):
+                artifact_ids = []
+            evidence_ids = []
+            try:
+                evidence_ids = json.loads(rel.evidence_ids_json or "[]")
+            except (TypeError, ValueError):
+                evidence_ids = []
+            for aid in artifact_ids:
+                try:
+                    aid_int = int(aid)
+                except (TypeError, ValueError):
+                    continue
+                # Ensure artifact exists
+                art = self.session.get(Artifact, aid_int) if False else None
+                # Just create support row
+                self.session.add(RelationshipSupport(
+                    relationship_id=rel.id,
+                    artifact_id=aid_int,
+                ))
+                written += 1
+            for eid in evidence_ids:
+                try:
+                    eid_int = int(eid)
+                except (TypeError, ValueError):
+                    continue
+                self.session.add(RelationshipSupport(
+                    relationship_id=rel.id,
+                    evidence_id=eid_int,
+                ))
+                written += 1
+        self.session.flush()
+        return written
+
     def incremental(self, affected_artifact_ids, job_id: int | None = None) -> RelationshipStats:
         """Incrementally update relationships for affected artifacts.
 

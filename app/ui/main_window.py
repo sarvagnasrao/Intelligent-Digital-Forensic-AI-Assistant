@@ -305,7 +305,7 @@ _CASE_GROUPS = (
     ("Overview", ("overview",), "overview"),
     ("Evidence", ("evidence", "examination"), "folder"),
     ("Explore", ("artifacts", "entities"), "search"),
-    ("Investigation", ("ai", "findings"), "ai"),
+    ("Investigation", ("ai", "findings", "investigation_tools"), "ai"),
     ("Report & History", ("reports", "audit"), "report"),
 )
 
@@ -456,7 +456,9 @@ class CaseShell(QWidget):
             return
         kind, value = self._nav_rows[row]
         if kind == "group":
-            group = next(group for group in _CASE_GROUPS if group[0] == value)
+            group = next((group for group in _CASE_GROUPS if group[0] == value), None)
+            if group is None:
+                return
             if len(group[1]) == 1:
                 self.show_page_by_key(group[1][0])
             else:
@@ -473,7 +475,10 @@ class CaseShell(QWidget):
 
         self.pages_stack.setCurrentWidget(page)
         self._current_key = key
-        group = next(group for group in _CASE_GROUPS if key in group[1])
+        group = next((group for group in _CASE_GROUPS if key in group[1]), None)
+        if group is None:
+            self._refresh_nav()
+            return
         self._expanded_group = group[0] if len(group[1]) > 1 else None
         self._refresh_nav()
         # Pages that read from the database reload when they are opened, so

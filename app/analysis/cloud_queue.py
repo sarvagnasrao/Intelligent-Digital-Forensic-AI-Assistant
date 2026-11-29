@@ -565,12 +565,11 @@ class CloudAnalysisRun:
         input_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
         PROMPT_VERSION = "cloud-passage-v1"
         SCHEMA_VERSION = "cloud-output-v1"
-        import hashlib
-        context_parts = [str(self.job.case_id), provider_name, model]
-        CONTEXT_VERSION = hashlib.sha256("|".join(context_parts).encode()).hexdigest()[:12]
         provider_name = self.selection.get("connection_name", "cloud")
         endpoint = self.selection.get("endpoint", "")
         model = self.selection.get("model", "")
+        context_parts = [str(self.job.case_id), provider_name, endpoint, model]
+        CONTEXT_VERSION = hashlib.sha256("|".join(context_parts).encode()).hexdigest()[:12]
 
         # Cache lookup before any provider request.
         try:

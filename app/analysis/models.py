@@ -329,6 +329,30 @@ class CloudSlotReservation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class LeadReconsideration(Base):
+    """Structured history of a lead's re-evaluation after a memory correction."""
+
+    __tablename__ = "lead_reconsiderations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    case_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("cases.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    memory_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("case_memories.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    finding_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("findings.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)  # supported | unsupported | preserved
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (Index("ix_reconsideration_case", "case_id"),)
+
+
 class Watchlist(Base):
     __tablename__ = "watchlists"
 

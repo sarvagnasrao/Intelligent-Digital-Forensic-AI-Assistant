@@ -153,15 +153,43 @@ def reconsider_leads_for_memory(session: Session, case_id: int, memory_id: int) 
             if any(identifier in text for identifier in corrected_ids):
                 still_supported = True
                 break
+        from app.analysis.models import LeadReconsideration
         if not still_supported and artifact_ids:
-            if "UNSUPPORTED after correction" not in (finding.description or ""):
-                finding.description = (finding.description or "") + "\n[UNSUPPORTED after correction: no supporting artifact matches corrected memory]"
-                finding.status = FindingStatus.DRAFT
-                updated += 1
+            session.add(LeadReconsideration(
+                case_id=case_id, memory_id=memory_id, finding_id=finding_id,
+                outcome="unsupported", reason="No supporting artifact matches corrected memory identifiers",
+            ))
+            # Create a mismatch lead documenting the unsupported association.
+            mismatch_key = f"mismatch:{memory_id}:{finding_id}"
+            if session.scalar(select(Finding).where(Finding.case_id == case_id, Finding.ai_question == mismatch_key)) is None:
+                from app.findings.service import FindingService
+                fs = FindingService(session)
+                session.add(Finding(
+                    finding_id=fs._generate_finding_id(case_id),
+                    case_id=case_id,
+                    title="Corrected memory mismatch",
+                    description=(
+                        f"Lead '{finding.title}' was linked to a memory that has since been corrected; "
+                        "no supporting artifact still matches the corrected identifiers. Verify manually."
+                    ),
+                    status=FindingStatus.DRAFT,
+                    origin=FindingOrigin.AI_SUGGESTED,
+                    created_by_id=finding.created_by_id,
+                    ai_question=mismatch_key,
+                ))
+            finding.status = FindingStatus.DRAFT
+            updated += 1
         elif still_supported:
-            if "RECONSIDER" not in (finding.description or ""):
-                finding.description = (finding.description or "") + "\n[RECONSIDER: source memory corrected — re-evaluated, association retained]"
-                updated += 1
+            session.add(LeadReconsideration(
+                case_id=case_id, memory_id=memory_id, finding_id=finding_id,
+                outcome="supported", reason="Supporting artifact matches corrected memory identifiers",
+            ))
+            updated += 1
+        else:
+            session.add(LeadReconsideration(
+                case_id=case_id, memory_id=memory_id, finding_id=finding_id,
+                outcome="preserved", reason="No source artifacts to re-evaluate; decision preserved",
+            ))
         # Never overwrite verified or rejected investigator decisions.
         if finding.status not in (FindingStatus.VERIFIED, FindingStatus.REJECTED):
             finding.status = FindingStatus.DRAFT

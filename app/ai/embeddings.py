@@ -208,16 +208,11 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
                     body["dimensions"] = expected_dimensions
                 import asyncio
                 try:
-                    loop = asyncio.get_event_loop()
-                    if loop.is_running():
-                        import concurrent.futures
-                        with concurrent.futures.ThreadPoolExecutor() as pool:
-                            future = pool.submit(asyncio.run, _cloud_embed(config, key, body, timeout))
-                            response = future.result(timeout=timeout + 10)
-                    else:
-                        response = loop.run_until_complete(_cloud_embed(config, key, body, timeout))
-                except RuntimeError:
-                    response = asyncio.run(_cloud_embed(config, key, body, timeout))
+                    # Use a dedicated thread to avoid nested event loop issues
+                    import concurrent.futures
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                        future = pool.submit(asyncio.run, _cloud_embed(config, key, body, timeout))
+                        response = future.result(timeout=timeout + 30)
                 except Exception as exc:
                     raise EmbeddingError(f"Cloud embedding request failed: {exc}") from exc
             else:

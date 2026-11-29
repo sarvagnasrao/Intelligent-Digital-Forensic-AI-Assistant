@@ -515,26 +515,44 @@ class CloudAnalysisRun:
         position = tuple_(passage.artifact_id, passage.char_start, passage.passage_id)
         last = (0, -1, "")
         artifact = None
-        # Bounded concurrent processing: collect a page, then process with concurrency
-        import asyncio
-        from app.analysis.cloud_scheduler import get_semaphore
-        sem = get_semaphore()
+        # Two-phase batch processing: concurrent HTTP transport, sequential persistence.
+        # SQLAlchemy session state is never shared across concurrent tasks.
         while True:
             page = self.session.scalars(next_page.where(position > last)).all()
             if not page:
                 break
-            # Collect passage IDs for this batch
             batch = list(page)
             for pending in batch:
                 last = (pending.artifact_id, pending.char_start, pending.passage_id)
-            # Process with bounded concurrency, but persist sequentially
+
+            # Phase 1 - preparation and cache lookup on the single session.
+            prepared = []
+            misses = []
             for pending in batch:
-                if artifact is None or artifact.id != pending.artifact_id:
-                    artifact = self.session.get(Artifact, pending.artifact_id, populate_existing=True)
-                if artifact is None:
+                art = self.session.get(Artifact, pending.artifact_id, populate_existing=True)
+                if art is None:
                     raise CloudAnalysisInterrupted("Cloud analysis interrupted; the source changed.")
-                async with sem:
-                    outcome = await self._process(artifact, pending)
+                text = (art.content_text or "")[pending.char_start:pending.char_end]
+                cached = self._cache_lookup(text, pending.passage_id)
+                if cached is not None:
+                    prepared.append((art, pending, None, cached))
+                else:
+                    prepared.append((art, pending, None, None))
+                    misses.append((art, pending, text, pending.passage_id))
+
+            # Phase 2 - concurrent provider requests (no session access).
+            raw_by_id = await self._submit_concurrent(misses) if misses else {}
+
+            # Phase 3 - sequential validation and persistence on the single session.
+            for art, pending, _, cached in prepared:
+                if self.interrupted():
+                    raise CloudAnalysisInterrupted("Cloud analysis interrupted; it will resume on return.")
+                raw = raw_by_id.get(pending.passage_id)
+                outcome = await self._process(
+                    art, pending,
+                    raw_override=raw if cached is None else None,
+                    cached_override=cached,
+                )
                 if outcome is not None:
                     return outcome
 
@@ -552,7 +570,59 @@ class CloudAnalysisRun:
             message = f"{prefix} {message}"
         return self._finish(status, stage, message, error=error)
 
-    async def _process(self, artifact: Artifact, passage: CloudAnalysisPassage) -> dict | None:
+    async def _submit_concurrent(self, items: list[tuple[Artifact, CloudAnalysisPassage, str, str]]) -> dict[str, str | CloudAnalysisError]:
+        """Dispatch provider HTTP requests concurrently under a bounded scheduler.
+
+        No SQLAlchemy session is touched here. Results are keyed by passage_id and
+        persisted later by ``_persist_result`` on the run's single session.
+        """
+        import asyncio
+        from app.analysis.cloud_scheduler import get_semaphore
+        sem = get_semaphore()
+
+        async def one(text: str, passage_id: str):
+            async with sem:
+                try:
+                    return passage_id, await submit_passage(
+                        get_config(), case_id=self.job.case_id, selection=self.selection,
+                        passage_id=passage_id, text=text,
+                    )
+                except CloudAnalysisError as exc:
+                    return passage_id, exc
+
+        outcomes = await asyncio.gather(*(one(text, pid) for _, _, text, pid in items))
+        return dict(outcomes)
+
+    def _cache_lookup(self, text: str, passage_id: str):
+        """Return a compatible cached result for this passage, or None."""
+        import hashlib
+        import json
+        from app.analysis.models import CloudAnalysisCache
+        input_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        provider_name = self.selection.get("connection_name", "cloud")
+        endpoint = self.selection.get("endpoint", "")
+        model = self.selection.get("model", "")
+        context_parts = [str(self.job.case_id), provider_name, endpoint, model]
+        context_version = hashlib.sha256("|".join(context_parts).encode()).hexdigest()[:12]
+        cached = self.session.scalar(
+            select(CloudAnalysisCache).where(
+                CloudAnalysisCache.case_id == self.job.case_id,
+                CloudAnalysisCache.input_hash == input_hash,
+                CloudAnalysisCache.provider == provider_name,
+                CloudAnalysisCache.endpoint == endpoint,
+                CloudAnalysisCache.model == model,
+                CloudAnalysisCache.prompt_version == "cloud-passage-v1",
+                CloudAnalysisCache.schema_version == "cloud-output-v1",
+                CloudAnalysisCache.context_version == context_version,
+            )
+        )
+        if cached is None:
+            return None
+        result = json.loads(cached.result_json)
+        result["passage_id"] = passage_id
+        return result
+
+    async def _process(self, artifact: Artifact, passage: CloudAnalysisPassage, raw_override=None, cached_override=None) -> dict | None:
         self._check_active()
         start = passage.char_start
         text = (artifact.content_text or "")[start:passage.char_end]
@@ -582,22 +652,8 @@ class CloudAnalysisRun:
 
         # Cache lookup before any provider request.
         try:
-            from app.analysis.models import CloudAnalysisCache
-            cached = self.session.scalar(
-                select(CloudAnalysisCache).where(
-                    CloudAnalysisCache.case_id == self.job.case_id,
-                    CloudAnalysisCache.input_hash == input_hash,
-                    CloudAnalysisCache.provider == provider_name,
-                    CloudAnalysisCache.endpoint == endpoint,
-                    CloudAnalysisCache.model == model,
-                    CloudAnalysisCache.prompt_version == PROMPT_VERSION,
-                    CloudAnalysisCache.schema_version == SCHEMA_VERSION,
-                    CloudAnalysisCache.context_version == CONTEXT_VERSION,
-                )
-            )
-            if cached is not None:
-                cached_result = json.loads(cached.result_json)
-                cached_result["passage_id"] = passage_id
+            cached_result = cached_override if cached_override is not None else self._cache_lookup(text, passage_id)
+            if cached_result is not None:
                 user = self._reserve_write()
                 self._check_source(artifact, start, text)
                 try:
@@ -613,15 +669,22 @@ class CloudAnalysisRun:
         except Exception:
             pass
 
-        try:
-            raw = await submit_passage(
-                get_config(), case_id=self.job.case_id, selection=self.selection,
-                passage_id=passage_id, text=text,
-            )
-        except CloudAnalysisError as exc:
-            self._reserve_write()
-            self._check_source(artifact, start, text)
-            return self._provider_failure(passage, exc)
+        if raw_override is not None:
+            if isinstance(raw_override, CloudAnalysisError):
+                self._reserve_write()
+                self._check_source(artifact, start, text)
+                return self._provider_failure(passage, raw_override)
+            raw = raw_override
+        else:
+            try:
+                raw = await submit_passage(
+                    get_config(), case_id=self.job.case_id, selection=self.selection,
+                    passage_id=passage_id, text=text,
+                )
+            except CloudAnalysisError as exc:
+                self._reserve_write()
+                self._check_source(artifact, start, text)
+                return self._provider_failure(passage, exc)
 
         user = self._reserve_write()
         self._check_source(artifact, start, text)

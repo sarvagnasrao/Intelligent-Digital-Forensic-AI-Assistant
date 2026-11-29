@@ -2981,7 +2981,16 @@ async def generate_case_chat(request: GenerateRequest):
     return await generate(request)
 
 
-_cloud_passage_slot = asyncio.Lock()
+_cloud_passage_semaphore: asyncio.Semaphore | None = None
+_CLOUD_PASSAGE_CONCURRENCY = 2
+
+
+def _cloud_passage_slot():
+    """Bounded worker-side concurrency for cloud provider requests."""
+    global _cloud_passage_semaphore
+    if _cloud_passage_semaphore is None:
+        _cloud_passage_semaphore = asyncio.Semaphore(_CLOUD_PASSAGE_CONCURRENCY)
+    return _cloud_passage_semaphore
 
 
 @app.post("/analysis/cloud-passage", dependencies=_AUTH)
@@ -2992,9 +3001,8 @@ async def analyze_cloud_passage(request: Request):
     if not WORKER_AUTH_ENABLED:
         raise HTTPException(status_code=401, detail="Worker authentication required")
     passage = await read_cloud_passage(request)
-    if _cloud_passage_slot.locked():
-        raise HTTPException(status_code=503, detail="Cloud evidence analysis is busy", headers={"Retry-After": "2"})
-    async with _cloud_passage_slot:
+    async with _cloud_passage_slot():
+        # Verify consent immediately before transmission.
         try:
             provider = _load_cloud_evidence_config(
                 connection_id=passage.connection_id,

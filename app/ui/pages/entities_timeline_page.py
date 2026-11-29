@@ -199,7 +199,29 @@ class _GeoMapCanvas(QGraphicsView):
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setBackgroundBrush(QColor("#0d1b2a"))
+        self._basemap_path = None
         self._draw_grid()
+
+    def load_basemap(self, path: str) -> bool:
+        """Load a local offline map image as the basemap. Returns True on success."""
+        from pathlib import Path
+        p = Path(path)
+        if not p.is_file():
+            return False
+        try:
+            from PySide6.QtGui import QPixmap
+            pm = QPixmap(str(p))
+            if pm.isNull():
+                return False
+            self._basemap_path = str(p)
+            scene = self.scene()
+            scene.clear()
+            scene.addPixmap(pm)
+            scene.setSceneRect(pm.rect())
+            self.fitInView(scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+            return True
+        except Exception:
+            return False
 
     def _draw_grid(self):
         scene = self.scene()
@@ -220,7 +242,11 @@ class _GeoMapCanvas(QGraphicsView):
         self.scale(factor, factor)
 
     def set_points(self, points: list):
-        self._draw_grid()
+        # Reload basemap if configured, else graticule.
+        if self._basemap_path:
+            self.load_basemap(self._basemap_path)
+        else:
+            self._draw_grid()
         scene = self.scene()
         w, h = 720, 360
         for lat, lon, kind, label in points[:500]:
@@ -860,6 +886,17 @@ class EntitiesTimelinePage(ResponsivePage):
                 ])
             if capped:
                 break
+        # Try to load a configured local basemap; fall back to graticule.
+        try:
+            from app.config import get_config
+            map_dir = getattr(get_config().analysis, "offline_map_dir", "") or ""
+            from pathlib import Path
+            if map_dir:
+                candidates = list(Path(map_dir).glob("*.png")) + list(Path(map_dir).glob("*.jpg"))
+                if candidates and not self.geo_map.load_basemap(str(candidates[0])):
+                    pass
+        except Exception:
+            pass
         self.geo_map.set_points(geo_points)
         self.geo_summary.setText(
             f"{len(self._geo_rows):,} coordinate mentions found. "

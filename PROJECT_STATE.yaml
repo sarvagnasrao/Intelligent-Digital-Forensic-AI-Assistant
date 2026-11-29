@@ -917,6 +917,8 @@ last_verified_update: '2026-11-27: frozen-tree gate green at f7252e8; P00-03/P00
   DONE; P00-02/P01-01 rechecked; P11-01 started'
 approved_deferrals: []
 scope_decisions_path: docs/DECISIONS.md
+reporting_protocol: AGENTS_STRICT_REPORTING.md
+implementation_ledger: per-task entries below include implementation_status and verification_status
 canonical_files:
   plan: docs/MASTER_IMPLEMENTATION_PLAN.md
   ledger: PROJECT_STATE.yaml

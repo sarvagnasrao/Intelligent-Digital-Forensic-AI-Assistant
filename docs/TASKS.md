@@ -4,6 +4,15 @@ Canonical, machine-readable task state lives in `PROJECT_STATE.yaml` (tasks sect
 This file is the human-readable index. Do not renumber or delete task IDs; append
 new ones with a decision entry in `docs/DECISIONS.md`.
 
+## Implementation reporting protocol
+All task implementation reports MUST follow `AGENTS_STRICT_REPORTING.md`. For each
+completed task: report task ID, actual Git diff file list, exact functions/classes
+changed, before/after behavior, one status (IMPLEMENTED / PARTIALLY IMPLEMENTED /
+BLOCKED / NOT IMPLEMENTED), integration coverage and outstanding work. Maintain
+`implementation_status` and `verification_status` separately in PROJECT_STATE.yaml;
+`testing_authorized` remains false. Never mark a task IMPLEMENTED from a class,
+helper, UI shell, coordinate table, tool registry, semaphore, export, or doc entry.
+
 ## Phase 00 — Project consolidation
 - P00-00 Initial implementation audit — DONE
 - P00-01 Reconcile checkout and establish canonical ledger — DONE

@@ -1,6 +1,7 @@
 """Evidence-backed candidate contradiction detection."""
 from __future__ import annotations
 
+import json
 from itertools import combinations
 
 from sqlalchemy import delete, select
@@ -40,6 +41,8 @@ class ContradictionService:
         candidate_pairs: set[tuple[int, int]] = set()
         for value, ids in value_to_artifacts.items():
             ids = sorted(ids)
+            if len(ids) > 20:  # bounded candidate generation for large groups
+                ids = ids[:20]
             for i in range(len(ids)):
                 for j in range(i + 1, len(ids)):
                     candidate_pairs.add((ids[i], ids[j]))
@@ -68,6 +71,19 @@ class ContradictionService:
                 right_vals = set(right_by_type.get(entity_type, []))
                 if left_vals and right_vals and left_vals != right_vals and left_vals.isdisjoint(right_vals):
                     subject = next(iter(shared_values))
+                    import hashlib
+                    key_payload = json.dumps([
+                        subject, entity_type.value, sorted(left_vals), sorted(right_vals),
+                    ], sort_keys=True, ensure_ascii=False)
+                    candidate_key = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()[:32]
+                    existing = self.session.scalar(
+                        select(ContradictionObservation).where(
+                            ContradictionObservation.case_id == case_id,
+                            ContradictionObservation.candidate_key == candidate_key,
+                        )
+                    )
+                    if existing is not None:
+                        continue
                     self.session.add(ContradictionObservation(
                         case_id=case_id,
                         left_artifact_id=left.id,
@@ -81,6 +97,7 @@ class ContradictionService:
                         left_ref=left.artifact_id or left.source_path,
                         right_ref=right.artifact_id or right.source_path,
                         review_status="pending",
+                        candidate_key=candidate_key,
                     ))
                     written += 1
         self.session.flush()

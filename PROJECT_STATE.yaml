@@ -12,8 +12,8 @@ baseline:
 testing_authorized: false
 current_phase: '00'
 current:
-  branch: integration/idfa-desktop-20261128
-  head: d5f9e53a14ae761d82c6946b896fecff8afba583
+  branch: release/idfa-desktop
+  head: a03372f0922cca909000abee799c9218d7503fe3
   working_tree: dirty
   reconciled: true
   active_task: P12-02

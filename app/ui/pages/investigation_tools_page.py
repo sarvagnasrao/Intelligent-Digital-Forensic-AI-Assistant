@@ -35,9 +35,31 @@ class InvestigationToolsPage(ResponsivePage):
 
     def set_case_context(self, case_context):
         self._case_id = getattr(case_context, "case_id", None) or getattr(case_context, "id", None)
+        self._case_context = case_context
         self._refresh_leads()
         self._refresh_memory()
         self._refresh_watchlists()
+
+    def _investigator(self):
+        from app.auth.models import User
+        from app.auth.service import AuthService
+        from app.db.session import get_session_factory
+        getter = getattr(self.nav, "get_current_user", None)
+        current = getter() if callable(getter) else None
+        if current is None:
+            QMessageBox.warning(self, "Not signed in", "Sign in before performing this action.")
+            return None
+        session = get_session_factory()()
+        user = session.get(User, current.id)
+        if user is None:
+            session.close()
+            QMessageBox.warning(self, "Not signed in", "Sign in before performing this action.")
+            return None
+        if self._case_id is None or not AuthService(session).user_can_write_case(user, self._case_id):
+            session.close()
+            QMessageBox.warning(self, "Permission denied", "Your account does not have write access to this case.")
+            return None
+        return user, session
 
     def _build_leads_tab(self):
         w = QWidget()
@@ -130,18 +152,23 @@ class InvestigationToolsPage(ResponsivePage):
         if not name or not pattern:
             QMessageBox.warning(self, "Watchlist", "Name and pattern required.")
             return
+        result = self._investigator()
+        if result is None:
+            return
+        user, session = result
         try:
-            from app.db.session import get_session_factory
             from app.analysis.models import Watchlist
-            session = get_session_factory()()
-            try:
-                session.add(Watchlist(case_id=self._case_id, name=name, pattern=pattern))
-                session.commit()
-            finally:
-                session.close()
+            from app.analysis.watchlist_service import WatchlistService
+            session.add(Watchlist(case_id=self._case_id, name=name, pattern=pattern))
+            session.commit()
+            WatchlistService(session).scan(self._case_id)
+            session.commit()
             self._refresh_watchlists()
         except Exception as exc:
+            session.rollback()
             QMessageBox.warning(self, "Watchlist", str(exc))
+        finally:
+            session.close()
 
     def _refresh_watchlists(self):
         if self._case_id is None:
@@ -187,17 +214,18 @@ class InvestigationToolsPage(ResponsivePage):
         except ValueError:
             QMessageBox.warning(self, "Compare", "Enter numeric artifact IDs.")
             return
+        result = self._investigator()
+        if result is None:
+            return
+        user, session = result
         try:
-            from app.db.session import get_session_factory
             from app.artifacts.comparison_service import ArtifactComparisonService
-            session = get_session_factory()()
-            try:
-                result = ArtifactComparisonService(session).compare(self._case_id, left, right)
-            finally:
-                session.close()
-            self.compare_output.setPlainText(str(result))
+            res = ArtifactComparisonService(session).compare(self._case_id, left, right)
+            self.compare_output.setPlainText(str(res))
         except Exception as exc:
             QMessageBox.warning(self, "Compare", str(exc))
+        finally:
+            session.close()
 
     def _build_bundles_tab(self):
         w = QWidget()
@@ -225,31 +253,37 @@ class InvestigationToolsPage(ResponsivePage):
         if not path:
             QMessageBox.warning(self, "Bundle", "Enter a destination path.")
             return
+        result = self._investigator()
+        if result is None:
+            return
+        user, session = result
         try:
-            from app.db.session import get_session_factory
             from app.cases.bundle_service import CaseBundleService
-            session = get_session_factory()()
-            try:
-                out = CaseBundleService(session).export_case(self._case_id, __import__("pathlib").Path(path))
-            finally:
-                session.close()
+            out = CaseBundleService(session, actor=user).export_case(self._case_id, __import__("pathlib").Path(path))
+            session.commit()
             self.bundle_output.setPlainText(f"Exported bundle to {out}")
         except Exception as exc:
+            session.rollback()
             QMessageBox.warning(self, "Bundle", str(exc))
+        finally:
+            session.close()
 
     def _import_bundle(self):
         path = self.bundle_path.text().strip()
         if not path:
             QMessageBox.warning(self, "Bundle", "Enter a bundle path.")
             return
+        result = self._investigator()
+        if result is None:
+            return
+        user, session = result
         try:
-            from app.db.session import get_session_factory
             from app.cases.bundle_service import CaseBundleService
-            session = get_session_factory()()
-            try:
-                result = CaseBundleService(session).import_case(__import__("pathlib").Path(path))
-            finally:
-                session.close()
-            self.bundle_output.setPlainText(str(result))
+            res = CaseBundleService(session, actor=user).import_case(__import__("pathlib").Path(path))
+            session.commit()
+            self.bundle_output.setPlainText(str(res))
         except Exception as exc:
+            session.rollback()
             QMessageBox.warning(self, "Bundle", str(exc))
+        finally:
+            session.close()

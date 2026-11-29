@@ -32,7 +32,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_constraint("uq_case_memory_lead", "case_memory_leads", type_="unique")
+    with op.batch_alter_table("case_memory_leads") as batch_op:
+        batch_op.drop_constraint("uq_case_memory_lead", type_="unique")
     op.drop_index("ix_case_memory_lead_finding", table_name="case_memory_leads")
     op.drop_index("ix_case_memory_lead_memory", table_name="case_memory_leads")
     op.drop_table("case_memory_leads")

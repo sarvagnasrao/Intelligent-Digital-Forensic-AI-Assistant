@@ -28,17 +28,25 @@ class ContradictionService:
             ).scalars().all())
             entities_by_artifact[artifact.id] = rows
 
-        # Non-destructive: only invalidate pending observations whose source
-        # artifacts are affected, never reviewed/confirmed/rejected records.
+        # Non-destructive: mark pending observations touching affected artifacts
+        # as superseded rather than deleting them. Reviewed/confirmed/rejected
+        # records are never altered.
         if affected_artifact_ids:
-            self.session.execute(delete(ContradictionObservation).where(
-                ContradictionObservation.case_id == case_id,
-                ContradictionObservation.review_status == "pending",
-                or_(
-                    ContradictionObservation.left_artifact_id.in_(affected_artifact_ids),
-                    ContradictionObservation.right_artifact_id.in_(affected_artifact_ids),
-                ),
-            ))
+            from datetime import datetime, timezone
+            pending = self.session.execute(
+                select(ContradictionObservation).where(
+                    ContradictionObservation.case_id == case_id,
+                    ContradictionObservation.review_status == "pending",
+                    or_(
+                        ContradictionObservation.left_artifact_id.in_(affected_artifact_ids),
+                        ContradictionObservation.right_artifact_id.in_(affected_artifact_ids),
+                    ),
+                )
+            ).scalars().all()
+            for observation in pending:
+                details = observation.description or ""
+                if "[superseded" not in details:
+                    observation.description = details + f"\n[superseded by incremental analysis {datetime.now(timezone.utc).isoformat()}]"
         written = 0
         # Group artifacts by shared entity value to avoid quadratic scans.
         value_to_artifacts: dict[str, set[int]] = {}
@@ -46,15 +54,14 @@ class ContradictionService:
             for entity in entities_by_artifact.get(artifact.id, []):
                 value_to_artifacts.setdefault(entity.value, set()).add(artifact.id)
 
-        # Bounded candidate generation: each artifact is compared with a
-        # sliding window of neighbours. All artifacts are covered, no group
-        # member is silently dropped, and cost stays O(n * window).
+        # Candidate generation covers every pair in each shared-value group.
+        # Because detection is scoped to affected artifacts, group size is
+        # bounded by the changed evidence set rather than the whole case.
         candidate_pairs: set[tuple[int, int]] = set()
-        window = 50
         for value, ids in value_to_artifacts.items():
             ids = sorted(ids)
             for i, left in enumerate(ids):
-                for right in ids[i + 1:i + 1 + window]:
+                for right in ids[i + 1:]:
                     candidate_pairs.add((left, right))
 
         artifact_map = {a.id: a for a in artifacts}

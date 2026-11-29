@@ -3020,7 +3020,12 @@ async def analyze_cloud_passage(request: Request):
     if not WORKER_AUTH_ENABLED:
         raise HTTPException(status_code=401, detail="Worker authentication required")
     passage = await read_cloud_passage(request)
-    async with _cloud_passage_slot():
+    try:
+        from app.analysis.provider_budget import provider_slot
+        slot = provider_slot(f"cloud:{passage.connection_id}")
+    except Exception:
+        slot = _cloud_passage_slot()
+    async with slot:
         # Verify consent immediately before transmission.
         try:
             provider = _load_cloud_evidence_config(

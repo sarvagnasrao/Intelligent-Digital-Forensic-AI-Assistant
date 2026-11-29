@@ -311,6 +311,24 @@ class CloudAnalysisCache(Base):
     )
 
 
+class CloudSlotReservation(Base):
+    """Cross-process provider request-slot reservation.
+
+    Both the desktop and the worker reserve slots in the shared application
+    SQLite database so their combined in-flight requests never exceed the
+    configured provider budget. Reservations expire automatically after a
+    crash via ``expires_at``.
+    """
+
+    __tablename__ = "cloud_slot_reservations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    provider_key: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
+    owner_id: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class Watchlist(Base):
     __tablename__ = "watchlists"
 

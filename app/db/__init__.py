@@ -32,6 +32,7 @@ def load_all_models() -> None:
         CredentialIndicator,
         ContradictionObservation,
         CloudAnalysisCache,
+        CloudSlotReservation,
         Watchlist,
         WatchlistMatch,
     )
@@ -72,6 +73,7 @@ __all__ = [
     "CredentialIndicator",
     "ContradictionObservation",
     "CloudAnalysisCache",
+    "CloudSlotReservation",
     "Watchlist",
     "WatchlistMatch",
     "Finding",

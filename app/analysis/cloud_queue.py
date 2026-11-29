@@ -577,11 +577,12 @@ class CloudAnalysisRun:
         persisted later by ``_persist_result`` on the run's single session.
         """
         import asyncio
-        from app.analysis.cloud_scheduler import get_semaphore, pace_request
-        sem = get_semaphore()
+        from app.analysis.cloud_scheduler import pace_request
+        from app.analysis.provider_budget import provider_slot
+        provider_key = f"cloud:{self.selection.get('connection_id', 'default')}"
 
         async def one(text: str, passage_id: str):
-            async with sem:
+            async with provider_slot(provider_key):
                 await pace_request()
                 try:
                     return passage_id, await submit_passage(

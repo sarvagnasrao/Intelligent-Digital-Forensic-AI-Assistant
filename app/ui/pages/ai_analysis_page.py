@@ -2590,6 +2590,7 @@ class AIAnalysisPage(ResponsivePage):
                     service.session.add(memory)
                     service.session.flush()
                     created = correlate_memory(service.session, self._case_id, memory.id)
+                    service.session.commit()
                     reply = (
                         f"Remembered for this case: {note}\n\n"
                         f"Saved as an investigator note. {created} candidate lead(s) created from existing evidence."
@@ -2662,6 +2663,7 @@ class AIAnalysisPage(ResponsivePage):
                 try:
                     from app.analysis.case_memory_correlation import reconsider_leads_for_memory
                     reconsider_leads_for_memory(service.session, self._case_id, previous.id)
+                    service.session.commit()
                 except Exception:
                     pass
             created = correlate_memory(service.session, self._case_id, correction.id)

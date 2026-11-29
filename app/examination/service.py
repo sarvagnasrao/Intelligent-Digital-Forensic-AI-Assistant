@@ -393,6 +393,7 @@ class ExaminationService:
                 ).all()
                 for memory in memories:
                     correlate_memory(self.session, job.case_id, memory.id)
+                self.session.commit()
             except Exception:
                 pass
             if created or updated:

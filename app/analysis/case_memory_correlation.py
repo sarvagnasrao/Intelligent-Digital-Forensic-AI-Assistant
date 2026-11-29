@@ -113,7 +113,7 @@ def correlate_memory(session: Session, case_id: int, memory_id: int) -> int:
         session.add(CaseMemoryLead(memory_id=memory_id, finding_id=finding.id, relation="supports"))
         leads_created += 1
 
-    session.commit()
+    session.flush()
     return leads_created
 
 
@@ -148,7 +148,7 @@ def reconsider_leads_for_memory(session: Session, case_id: int, memory_id: int) 
     ).all()
     for old_memory in superseded:
         updated += reconsider_leads_for_memory(session, case_id, old_memory.id)
-    session.commit()
+    session.flush()
     return updated
 
 

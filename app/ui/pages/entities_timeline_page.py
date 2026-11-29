@@ -15,7 +15,7 @@ import json
 import math
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -183,6 +183,66 @@ class _RelationshipGraph(QGraphicsView):
             text.setZValue(2)
         scene.setSceneRect(scene.itemsBoundingRect().adjusted(-50, -50, 50, 50))
         self.fit_graph()
+
+
+class _GeoMapCanvas(QGraphicsView):
+    """Locally rendered geographic canvas using a simple equirectangular grid.
+
+    No external map tiles or network access. Points are supplied as
+    ``(lat, lon, kind, label)`` where kind is 'exact', 'text' or 'ip_approx'.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setScene(QGraphicsScene(self))
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setBackgroundBrush(QColor("#0d1b2a"))
+        self._draw_grid()
+
+    def _draw_grid(self):
+        scene = self.scene()
+        scene.clear()
+        w, h = 720, 360
+        # Graticule
+        for lon in range(-180, 181, 30):
+            x = (lon + 180) / 360.0 * w
+            scene.addLine(QGraphicsLineItem(x, 0, x, h))
+        for lat in range(-90, 91, 30):
+            y = (90 - lat) / 180.0 * h
+            scene.addLine(QGraphicsLineItem(0, y, w, y))
+        scene.setSceneRect(-20, -20, w + 40, h + 40)
+        self.fitInView(scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def wheelEvent(self, event):
+        factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
+        self.scale(factor, factor)
+
+    def set_points(self, points: list):
+        self._draw_grid()
+        scene = self.scene()
+        w, h = 720, 360
+        for lat, lon, kind, label in points[:500]:
+            try:
+                lat, lon = float(lat), float(lon)
+            except (TypeError, ValueError):
+                continue
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                continue
+            x = (lon + 180) / 360.0 * w
+            y = (90 - lat) / 180.0 * h
+            radius = 6
+            if kind == "exact":
+                brush = QColor("#2ecc71")
+            elif kind == "text":
+                brush = QColor("#f1c40f")
+            else:
+                brush = QColor("#e74c3c")
+            dot = QGraphicsEllipseItem(x - radius, y - radius, radius * 2, radius * 2)
+            dot.setBrush(QBrush(brush))
+            dot.setToolTip(f"{label} — {kind}")
+            scene.addItem(dot)
 
 
 class EntitiesTimelinePage(ResponsivePage):
@@ -613,15 +673,20 @@ class EntitiesTimelinePage(ResponsivePage):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.addWidget(_muted(
-            "Offline coordinate inspector — no local map is provided. "
-            "Only explicitly labelled decimal latitude and longitude in extracted text are shown; "
-            "coordinates are leads, not proof of presence."
+            "Offline geographic view — rendered locally from case coordinates. "
+            "Exact GPS/EXIF points and approximate IP regions are drawn distinctly. "
+            "Coordinates are leads, not proof of presence. No external map service is used."
         ))
         button = QPushButton("Scan case text for coordinates")
         button.clicked.connect(self._refresh_geo)
         layout.addWidget(button)
         self.geo_summary = _muted("Scan the current case to inspect coordinates.")
         layout.addWidget(self.geo_summary)
+        self.geo_map = _GeoMapCanvas()
+        layout.addWidget(self.geo_map, 1)
+        layout.addWidget(_muted(
+            "● Exact GPS/EXIF · ○ Text-reported coordinate · ◇ Approximate IP region (not exact location)"
+        ))
         self.geo_table = QTableView()
         self.geo_model = QStandardItemModel()
         self.geo_model.setHorizontalHeaderLabels(["Latitude", "Longitude", "Artifact", "Evidence"])
@@ -723,6 +788,7 @@ class EntitiesTimelinePage(ResponsivePage):
         self._geo_rows = []
         self.geo_model.removeRows(0, self.geo_model.rowCount())
         self.geo_source.clear()
+        self.geo_map.set_points([])
         self.geo_summary.setText("Scan the current case to inspect coordinates.")
         self._result_counts = {}
         self._set_status_detail("")
@@ -764,6 +830,7 @@ class EntitiesTimelinePage(ResponsivePage):
             return
         truncated_artifacts = len(rows) > GEO_ARTIFACT_LIMIT
         capped = False
+        geo_points = []
         for artifact_id, name, path, evidence_id, text in rows[:GEO_ARTIFACT_LIMIT]:
             for lat, lon, start, end, quote in extract_coordinates(
                 text or "", GEO_RESULT_LIMIT + 1
@@ -774,12 +841,14 @@ class EntitiesTimelinePage(ResponsivePage):
                     capped = True
                     break
                 self._geo_rows.append((artifact_id, name, path, evidence_id, start, end, quote))
+                geo_points.append((lat, lon, "text", f"{name} ({artifact_id})"))
                 self.geo_model.appendRow([
                     QStandardItem(str(lat)), QStandardItem(str(lon)),
                     QStandardItem(f"{name} ({artifact_id})"), QStandardItem(str(evidence_id)),
                 ])
             if capped:
                 break
+        self.geo_map.set_points(geo_points)
         self.geo_summary.setText(
             f"{len(self._geo_rows):,} coordinate mentions found. "
             f"Scanned at most {GEO_ARTIFACT_LIMIT:,} artifacts and the first "

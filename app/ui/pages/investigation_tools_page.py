@@ -40,6 +40,27 @@ class InvestigationToolsPage(ResponsivePage):
         self._refresh_memory()
         self._refresh_watchlists()
 
+    def _reader(self):
+        from app.auth.models import User
+        from app.auth.service import AuthService
+        from app.db.session import get_session_factory
+        getter = getattr(self.nav, "get_current_user", None)
+        current = getter() if callable(getter) else None
+        if current is None:
+            QMessageBox.warning(self, "Not signed in", "Sign in before performing this action.")
+            return None
+        session = get_session_factory()()
+        user = session.get(User, current.id)
+        if user is None:
+            session.close()
+            QMessageBox.warning(self, "Not signed in", "Sign in before performing this action.")
+            return None
+        if self._case_id is None or not AuthService(session).user_can_read_case(user, self._case_id):
+            session.close()
+            QMessageBox.warning(self, "Permission denied", "Your account does not have read access to this case.")
+            return None
+        return user, session
+
     def _investigator(self):
         from app.auth.models import User
         from app.auth.service import AuthService
@@ -74,23 +95,23 @@ class InvestigationToolsPage(ResponsivePage):
     def _refresh_leads(self):
         if self._case_id is None:
             return
+        reader = self._reader()
+        if reader is None:
+            return
+        user, session = reader
         self.leads_list.clear()
         try:
-            from app.db.session import get_session_factory
-            from app.findings.service import FindingService
             from app.findings.models import Finding
             from sqlalchemy import select
-            session = get_session_factory()()
-            try:
-                rows = session.scalars(select(Finding).where(Finding.case_id == self._case_id).order_by(Finding.id.desc())).all()
-                for f in rows:
-                    item = QListWidgetItem(f"[{f.status.value}] {f.title}")
-                    item.setData(Qt.UserRole, f.id)
-                    self.leads_list.addItem(item)
-            finally:
-                session.close()
+            rows = session.scalars(select(Finding).where(Finding.case_id == self._case_id).order_by(Finding.id.desc())).all()
+            for f in rows:
+                item = QListWidgetItem(f"[{f.status.value}] {f.title}")
+                item.setData(Qt.UserRole, f.id)
+                self.leads_list.addItem(item)
         except Exception as exc:
             self.leads_list.addItem(QListWidgetItem(f"Error: {exc}"))
+        finally:
+            session.close()
 
     def _build_memory_tab(self):
         w = QWidget()
@@ -108,20 +129,21 @@ class InvestigationToolsPage(ResponsivePage):
     def _refresh_memory(self):
         if self._case_id is None:
             return
+        reader = self._reader()
+        if reader is None:
+            return
+        user, session = reader
         self.memory_list.clear()
         try:
-            from app.db.session import get_session_factory
             from app.ai.models import CaseMemory
             from sqlalchemy import select
-            session = get_session_factory()()
-            try:
-                rows = session.scalars(select(CaseMemory).where(CaseMemory.case_id == self._case_id).order_by(CaseMemory.id.desc())).all()
-                for m in rows:
-                    self.memory_list.addItem(QListWidgetItem(f"[{m.status}] {m.memory_type}: {m.content[:120]}"))
-            finally:
-                session.close()
+            rows = session.scalars(select(CaseMemory).where(CaseMemory.case_id == self._case_id).order_by(CaseMemory.id.desc())).all()
+            for m in rows:
+                self.memory_list.addItem(QListWidgetItem(f"[{m.status}] {m.memory_type}: {m.content[:120]}"))
         except Exception as exc:
             self.memory_list.addItem(QListWidgetItem(f"Error: {exc}"))
+        finally:
+            session.close()
 
     def _build_watchlists_tab(self):
         w = QWidget()
@@ -173,20 +195,21 @@ class InvestigationToolsPage(ResponsivePage):
     def _refresh_watchlists(self):
         if self._case_id is None:
             return
+        reader = self._reader()
+        if reader is None:
+            return
+        user, session = reader
         self.watchlist_list.clear()
         try:
-            from app.db.session import get_session_factory
             from app.analysis.models import Watchlist
             from sqlalchemy import select
-            session = get_session_factory()()
-            try:
-                rows = session.scalars(select(Watchlist).where(Watchlist.case_id == self._case_id)).all()
-                for wl in rows:
-                    self.watchlist_list.addItem(QListWidgetItem(f"{wl.name}: {wl.pattern}"))
-            finally:
-                session.close()
+            rows = session.scalars(select(Watchlist).where(Watchlist.case_id == self._case_id)).all()
+            for wl in rows:
+                self.watchlist_list.addItem(QListWidgetItem(f"{wl.name}: {wl.pattern}"))
         except Exception as exc:
             self.watchlist_list.addItem(QListWidgetItem(f"Error: {exc}"))
+        finally:
+            session.close()
 
     def _build_compare_tab(self):
         w = QWidget()
@@ -214,7 +237,7 @@ class InvestigationToolsPage(ResponsivePage):
         except ValueError:
             QMessageBox.warning(self, "Compare", "Enter numeric artifact IDs.")
             return
-        result = self._investigator()
+        result = self._reader()
         if result is None:
             return
         user, session = result
@@ -253,7 +276,7 @@ class InvestigationToolsPage(ResponsivePage):
         if not path:
             QMessageBox.warning(self, "Bundle", "Enter a destination path.")
             return
-        result = self._investigator()
+        result = self._reader()
         if result is None:
             return
         user, session = result

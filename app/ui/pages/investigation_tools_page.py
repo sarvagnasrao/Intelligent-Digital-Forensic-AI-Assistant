@@ -146,7 +146,7 @@ class InvestigationToolsPage(ResponsivePage):
         finally:
             session.close()
 
-    def _lead_status_change(self, status):
+    def _lead_status_change(self, status, notes: str | None = None):
         pk = self._selected_lead()
         if pk is None:
             return
@@ -156,18 +156,35 @@ class InvestigationToolsPage(ResponsivePage):
         user, session = inv
         try:
             from app.findings.models import Finding, FindingStatus
+            from app.findings.service import FindingService
             f = session.get(Finding, pk)
             if f is None or f.case_id != self._case_id:
                 return
-            f.status = status
-            session.flush()
+            service = FindingService(session)
+            if status == FindingStatus.VERIFIED:
+                service.verify_finding(pk, user, notes)
+            elif status == FindingStatus.REJECTED:
+                service.reject_finding(pk, user, notes)
+            else:
+                f.status = status
+                if notes:
+                    f.verification_notes = notes
+                session.flush()
             session.commit()
             self._refresh_leads()
+            self._on_lead_selected()
         except Exception as exc:
             session.rollback()
             QMessageBox.warning(self, "Lead review", str(exc))
         finally:
             session.close()
+
+    def _lead_with_notes(self, status, title):
+        from PySide6.QtWidgets import QInputDialog
+        notes, ok = QInputDialog.getText(self, title, "Review notes (optional):")
+        if not ok:
+            return
+        self._lead_status_change(status, notes or None)
 
     def _lead_to_review(self):
         from app.findings.models import FindingStatus
@@ -175,11 +192,11 @@ class InvestigationToolsPage(ResponsivePage):
 
     def _lead_verify(self):
         from app.findings.models import FindingStatus
-        self._lead_status_change(FindingStatus.VERIFIED)
+        self._lead_with_notes(FindingStatus.VERIFIED, "Verify lead")
 
     def _lead_reject(self):
         from app.findings.models import FindingStatus
-        self._lead_status_change(FindingStatus.REJECTED)
+        self._lead_with_notes(FindingStatus.REJECTED, "Reject lead")
 
     def _lead_reopen(self):
         from app.findings.models import FindingStatus

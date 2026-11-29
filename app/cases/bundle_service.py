@@ -210,9 +210,18 @@ class CaseBundleService:
             raise ValueError(f"Unsupported bundle version: {data.get('version')}")
 
         # Validate collections
-        for key in ["evidence", "artifacts", "findings", "memories"]:
+        for key in ["evidence", "artifacts", "findings", "memories", "entities", "timeline", "relationships"]:
             if key in data and not isinstance(data[key], list):
                 raise ValueError(f"Invalid {key} collection")
+            if key in data and len(data[key]) > MAX_RECORDS:
+                raise ValueError(f"Too many {key} records")
+
+        # Duplicate source ID validation
+        for collection in ["evidence", "artifacts", "findings", "entities"]:
+            if collection in data:
+                ids = [r.get("id") for r in data[collection] if r.get("id") is not None]
+                if len(ids) != len(set(ids)):
+                    raise ValueError(f"Duplicate source IDs in {collection}")
 
         case_data = data.get("case") or {}
         # Duplicate case detection
@@ -227,12 +236,12 @@ class CaseBundleService:
         id_maps = {
             "evidence": {},
             "evidence_hash": {},
+            "examination": {},
             "artifact": {},
             "entity": {},
             "finding": {},
             "memory": {},
             "watchlist": {},
-            "examination": {},
         }
 
         # Create new case
@@ -267,7 +276,6 @@ class CaseBundleService:
                 self.session.flush()
                 id_maps["evidence"][edata.get("id")] = ev.id
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore evidence hashes
@@ -283,10 +291,14 @@ class CaseBundleService:
                     hash_value=hdata.get("hash_value", ""),
                     is_reference=hdata.get("is_reference", False),
                     calculated_by_id=actor.id,
+                    verified_against_id=id_maps["evidence_hash"].get(hdata.get("verified_against_id")),
+                    verified_at=hdata.get("verified_at"),
+                    match_result=hdata.get("match_result"),
                 )
                 self.session.add(eh)
+                self.session.flush()
+                id_maps["evidence_hash"][hdata.get("id")] = eh.id
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore custody events
@@ -296,15 +308,25 @@ class CaseBundleService:
                 new_eid = id_maps["evidence"].get(old_eid)
                 if new_eid is None:
                     continue
+                performed_at = cdata.get("performed_at")
+                if isinstance(performed_at, str):
+                    try:
+                        performed_at = datetime.fromisoformat(performed_at.replace("Z", "+00:00"))
+                    except Exception:
+                        performed_at = None
                 ce = CustodyEvent(
                     evidence_id=new_eid,
                     event_type=cdata.get("event_type", "imported"),
                     description=cdata.get("description", "Imported custody event"),
                     performed_by_id=actor.id,
+                    performed_at=performed_at,
+                    source_location=cdata.get("source_location"),
+                    destination_location=cdata.get("destination_location"),
+                    tool_used=cdata.get("tool_used"),
+                    metadata_json=cdata.get("metadata_json"),
                 )
                 self.session.add(ce)
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore examinations
@@ -322,12 +344,34 @@ class CaseBundleService:
                     status=exam_data.get("status", "completed"),
                     created_by_id=actor.id,
                     parameters_json=exam_data.get("parameters_json"),
+                    started_at=exam_data.get("started_at"),
+                    completed_at=exam_data.get("completed_at"),
+                    progress_percent=exam_data.get("progress_percent", 0),
+                    progress_message=exam_data.get("progress_message"),
+                    error_message=exam_data.get("error_message"),
                 )
                 self.session.add(exam)
                 self.session.flush()
-                id_maps.setdefault("examination", {})[exam_data.get("id")] = exam.id
+                id_maps["examination"][exam_data.get("id")] = exam.id
             except Exception:
-                self.session.rollback()
+                raise
+
+        # Restore examination results
+        for rdata in data.get("examination_results", []):
+            try:
+                old_exam_id = rdata.get("examination_job_id")
+                new_exam_id = id_maps["examination"].get(old_exam_id)
+                if new_exam_id is None:
+                    continue
+                result = ExaminationResult(
+                    examination_job_id=new_exam_id,
+                    result_type=rdata.get("result_type", "unknown"),
+                    content=rdata.get("content"),
+                    summary=rdata.get("summary"),
+                    artifact_count=rdata.get("artifact_count", 0),
+                )
+                self.session.add(result)
+            except Exception:
                 raise
 
         # Restore artifacts
@@ -340,12 +384,15 @@ class CaseBundleService:
                     name=adata.get("name", "Imported artifact"),
                     artifact_type=ArtifactType(adata.get("artifact_type", "file")) if adata.get("artifact_type") in [e.value for e in ArtifactType] else ArtifactType.FILE,
                     evidence_id=id_maps["evidence"].get(adata.get("evidence_id")),
+                    source_path=adata.get("source_path"),
+                    source_size=adata.get("source_size"),
+                    content_hash=adata.get("content_hash"),
+                    content_text=adata.get("content_text"),
                 )
                 self.session.add(art)
                 self.session.flush()
                 id_maps["artifact"][adata.get("id")] = art.id
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore artifact chunks
@@ -363,10 +410,10 @@ class CaseBundleService:
                     char_start=cdata.get("char_start", 0),
                     char_end=cdata.get("char_end", 0),
                     text=cdata.get("text", ""),
+                    vector_id=cdata.get("vector_id"),
                 )
                 self.session.add(chunk)
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore entities
@@ -380,11 +427,16 @@ class CaseBundleService:
                     entity_type=EntityType(edata.get("entity_type", "other")) if edata.get("entity_type") in [e.value for e in EntityType] else EntityType.OTHER,
                     value=edata.get("value", ""),
                     normalized_value=edata.get("normalized_value"),
+                    start_offset=edata.get("start_offset"),
+                    end_offset=edata.get("end_offset"),
+                    context_snippet=edata.get("context_snippet"),
+                    confidence=edata.get("confidence", 1.0),
                     extractor=edata.get("extractor", "imported"),
                 )
                 self.session.add(entity)
+                self.session.flush()
+                id_maps.setdefault("entity", {})[edata.get("id")] = entity.id
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore relationships
@@ -399,11 +451,16 @@ class CaseBundleService:
                     right_type=rdata.get("right_type", "entity"),
                     right_value=rdata.get("right_value", ""),
                     score=rdata.get("score", 0.0),
+                    shared_count=rdata.get("shared_count", 0),
+                    artifact_ids_json=rdata.get("artifact_ids_json"),
+                    evidence_ids_json=rdata.get("evidence_ids_json"),
+                    details_json=rdata.get("details_json"),
                     status=RelationshipStatus(rdata.get("status", "pending")) if rdata.get("status") in [e.value for e in RelationshipStatus] else RelationshipStatus.PENDING,
+                    reviewed_by_id=None,
+                    reviewed_at=rdata.get("reviewed_at"),
                 )
                 self.session.add(rel)
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore timeline
@@ -427,6 +484,7 @@ class CaseBundleService:
                     event_id=f"EVT-{uuid.uuid4().hex[:10]}",
                     case_id=case.id,
                     artifact_id=id_maps["artifact"].get(tdata.get("artifact_id")),
+                    entity_id=id_maps.get("entity", {}).get(tdata.get("entity_id")),
                     timestamp=ts,
                     timestamp_utc=ts_utc,
                     timezone=tdata.get("timezone"),
@@ -435,10 +493,10 @@ class CaseBundleService:
                     title=tdata.get("title", "Imported event"),
                     description=tdata.get("description"),
                     source=tdata.get("source", "imported"),
+                    metadata_json=tdata.get("metadata_json"),
                 )
                 self.session.add(event)
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore findings
@@ -470,7 +528,6 @@ class CaseBundleService:
                 finding_id_map[fdata.get("id")] = finding.id
                 restored_findings += 1
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore finding links
@@ -492,7 +549,6 @@ class CaseBundleService:
                 )
                 self.session.add(link)
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore case memory
@@ -507,15 +563,12 @@ class CaseBundleService:
                     content=mdata.get("content", ""),
                     extracted_identifiers=mdata.get("extracted_identifiers"),
                     status=mdata.get("status", "active"),
-                    superseded_by_id=None,
-                    correction_of_id=None,
                 )
                 self.session.add(memory)
                 self.session.flush()
                 memory_id_map[mdata.get("id")] = memory.id
                 restored_memories += 1
             except Exception:
-                self.session.rollback()
                 raise
 
         # Fix supersession relationships
@@ -559,7 +612,6 @@ class CaseBundleService:
                 self.session.add(lead)
                 restored_memory_leads += 1
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore anomalies
@@ -577,7 +629,6 @@ class CaseBundleService:
                 self.session.add(anomaly)
                 restored_anomalies += 1
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore credentials
@@ -594,7 +645,6 @@ class CaseBundleService:
                 self.session.add(cred)
                 restored_credentials += 1
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore contradictions
@@ -614,7 +664,6 @@ class CaseBundleService:
                 self.session.add(contradiction)
                 restored_contradictions += 1
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore watchlists
@@ -632,7 +681,6 @@ class CaseBundleService:
                 watchlist_id_map[wdata.get("id")] = wl.id
                 restored_watchlists += 1
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore watchlist matches
@@ -652,7 +700,6 @@ class CaseBundleService:
                 self.session.add(wm)
                 restored_wm += 1
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore reports
@@ -673,13 +720,18 @@ class CaseBundleService:
                 self.session.add(report)
                 restored_reports += 1
             except Exception:
-                self.session.rollback()
                 raise
 
         # Restore audit events (as imported historical records)
         restored_audit = 0
         for adata in data.get("audit", []):
             try:
+                performed_at = adata.get("timestamp")
+                if isinstance(performed_at, str):
+                    try:
+                        performed_at = datetime.fromisoformat(performed_at.replace("Z", "+00:00"))
+                    except Exception:
+                        performed_at = None
                 audit = AuditEvent(
                     event_id=f"AUD-IMPORTED-{restored_audit + 1:06d}",
                     case_id=case.id,
@@ -693,11 +745,11 @@ class CaseBundleService:
                     error_message=adata.get("error_message"),
                     previous_hash=None,
                     event_hash=None,
+                    timestamp=performed_at,
                 )
                 self.session.add(audit)
                 restored_audit += 1
             except Exception:
-                self.session.rollback()
                 raise
 
         self.session.flush()
@@ -710,6 +762,7 @@ class CaseBundleService:
                 "evidence_hashes": len(data.get("evidence_hashes", [])),
                 "custody_events": len(data.get("custody_events", [])),
                 "examinations": len(data.get("examinations", [])),
+                "examination_results": len(data.get("examination_results", [])),
                 "artifacts": len(data.get("artifacts", [])),
                 "artifact_chunks": len(data.get("artifact_chunks", [])),
                 "entities": len(data.get("entities", [])),

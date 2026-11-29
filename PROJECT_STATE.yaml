@@ -13,7 +13,7 @@ testing_authorized: false
 current_phase: '00'
 current:
   branch: release/idfa-desktop
-  head: b5c9e2788fc08dbeafcff56939b1b0d0afb03e9a
+  head: 17194a92460cffc04f21136897140fa80fb49b29
   working_tree: dirty
   reconciled: true
   active_task: P12-02

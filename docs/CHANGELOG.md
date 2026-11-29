@@ -1,5 +1,16 @@
 # IDFA Changelog
 
+## Graph support integrity (2026-11-30)
+
+- Split support maintenance into `populate_support_full()` (backfill) and
+  `reconcile_support_incremental()` (affected relationships only).
+- Incremental support reconciliation validates case ownership, inserts missing
+  references and removes obsolete references only for affected relationships.
+- Replaced JSON LIKE support queries with indexed `RelationshipSupport` lookups.
+- Added unique constraints on (relationship_id, artifact_id) and
+  (relationship_id, evidence_id) via migration 023 (not executed).
+- Removed broad exception swallowing in support paths; failures propagate.
+
 ## Final master batch (2026-11-30)
 
 - Idempotent normalized `RelationshipSupport` backfill with foreign-key

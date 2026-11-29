@@ -313,6 +313,8 @@ class RelationshipSupport(Base):
         Index("ix_rel_support_rel", "relationship_id"),
         Index("ix_rel_support_artifact", "artifact_id"),
         Index("ix_rel_support_evidence", "evidence_id"),
+        UniqueConstraint("relationship_id", "artifact_id", name="uq_rel_support_artifact"),
+        UniqueConstraint("relationship_id", "evidence_id", name="uq_rel_support_evidence"),
     )
 
 class CloudAnalysisCache(Base):

@@ -210,69 +210,115 @@ class RelationshipBuilder:
             stats.removed += 1
 
         self.session.flush()
-        # Populate normalized support rows for affected edges.
-        try:
-            self.populate_support()
-        except Exception:
-            pass
+        # Full maintenance backfill of support rows (explicit reconstruction).
+        self.populate_support_full()
         return stats
 
-    def populate_support(self) -> int:
-        """Idempotently populate normalized RelationshipSupport rows.
-
-        Existing support rows for the case's relationships are removed within
-        the current transaction before rebuilding, so repeated runs cannot
-        create duplicates and obsolete references are cleaned up. Reviewed
-        relationships themselves are never modified here.
-        """
+    def _desired_support(self, rel: EntityRelationship) -> tuple[set[int], set[int]]:
+        """Validate and return (artifact_ids, evidence_ids) supported by a relationship."""
         import json
-        from app.analysis.models import RelationshipSupport
         from app.evidence.models import Evidence
+
+        try:
+            artifact_ids = json.loads(rel.artifact_ids_json or "[]")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid artifact_ids_json for relationship {rel.id}") from exc
+        try:
+            evidence_ids = json.loads(rel.evidence_ids_json or "[]")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid evidence_ids_json for relationship {rel.id}") from exc
+        valid_artifacts = set()
+        for aid in artifact_ids:
+            try:
+                aid_int = int(aid)
+            except (TypeError, ValueError):
+                raise ValueError(f"Invalid artifact id {aid!r} in relationship {rel.id}")
+            art = self.session.get(Artifact, aid_int)
+            if art is None or art.case_id != self.case_id:
+                raise ValueError(f"Artifact {aid_int} is not in case {self.case_id}")
+            valid_artifacts.add(aid_int)
+        valid_evidence = set()
+        for eid in evidence_ids:
+            try:
+                eid_int = int(eid)
+            except (TypeError, ValueError):
+                raise ValueError(f"Invalid evidence id {eid!r} in relationship {rel.id}")
+            ev = self.session.get(Evidence, eid_int)
+            if ev is None or ev.case_id != self.case_id:
+                raise ValueError(f"Evidence {eid_int} is not in case {self.case_id}")
+            valid_evidence.add(eid_int)
+        return valid_artifacts, valid_evidence
+
+    def reconcile_support_incremental(self, relationship_ids) -> int:
+        """Reconcile support rows only for the given affected relationships.
+
+        Inserts missing references, removes obsolete references for those
+        relationships only, and leaves all unrelated support untouched.
+        Errors propagate so the caller can roll back the transaction.
+        """
+        from app.analysis.models import RelationshipSupport
         from sqlalchemy import delete
 
+        rel_ids = list({int(r) for r in relationship_ids})
+        if not rel_ids:
+            return 0
+        rels = list(self.session.execute(
+            select(EntityRelationship).where(
+                EntityRelationship.case_id == self.case_id,
+                EntityRelationship.id.in_(rel_ids),
+            )
+        ).scalars().all())
+        # Only relationships actually in this case are touched.
+        actual_ids = [rel.id for rel in rels]
+        if not actual_ids:
+            return 0
+
+        existing = list(self.session.execute(
+            select(RelationshipSupport).where(
+                RelationshipSupport.relationship_id.in_(actual_ids)
+            )
+        ).scalars().all())
+        existing_artifact = {(row.relationship_id, row.artifact_id) for row in existing if row.artifact_id is not None}
+        existing_evidence = {(row.relationship_id, row.evidence_id) for row in existing if row.evidence_id is not None}
+
+        desired_artifact: set[tuple[int, int]] = set()
+        desired_evidence: set[tuple[int, int]] = set()
+        for rel in rels:
+            arts, evs = self._desired_support(rel)
+            desired_artifact.update((rel.id, aid) for aid in arts)
+            desired_evidence.update((rel.id, eid) for eid in evs)
+
+        to_add_artifact = desired_artifact - existing_artifact
+        to_add_evidence = desired_evidence - existing_evidence
+        to_remove_artifact = existing_artifact - desired_artifact
+        to_remove_evidence = existing_evidence - desired_evidence
+
+        for rel_id, aid in sorted(to_remove_artifact):
+            self.session.execute(delete(RelationshipSupport).where(
+                RelationshipSupport.relationship_id == rel_id,
+                RelationshipSupport.artifact_id == aid,
+            ))
+        for rel_id, eid in sorted(to_remove_evidence):
+            self.session.execute(delete(RelationshipSupport).where(
+                RelationshipSupport.relationship_id == rel_id,
+                RelationshipSupport.evidence_id == eid,
+            ))
+        for rel_id, aid in sorted(to_add_artifact):
+            self.session.add(RelationshipSupport(relationship_id=rel_id, artifact_id=aid))
+        for rel_id, eid in sorted(to_add_evidence):
+            self.session.add(RelationshipSupport(relationship_id=rel_id, evidence_id=eid))
+        self.session.flush()
+        return len(to_add_artifact) + len(to_add_evidence)
+
+    def populate_support_full(self) -> int:
+        """Maintenance/backfill only: rebuild all support rows for the case."""
         rels = list(self.session.execute(
             select(EntityRelationship).where(EntityRelationship.case_id == self.case_id)
         ).scalars().all())
         rel_ids = [rel.id for rel in rels]
         if not rel_ids:
             return 0
-        # Remove obsolete support rows for these relationships.
-        self.session.execute(
-            delete(RelationshipSupport).where(RelationshipSupport.relationship_id.in_(rel_ids))
-        )
-        written = 0
-        for rel in rels:
-            try:
-                artifact_ids = json.loads(rel.artifact_ids_json or "[]")
-            except (TypeError, ValueError):
-                artifact_ids = []
-            try:
-                evidence_ids = json.loads(rel.evidence_ids_json or "[]")
-            except (TypeError, ValueError):
-                evidence_ids = []
-            for aid in artifact_ids:
-                try:
-                    aid_int = int(aid)
-                except (TypeError, ValueError):
-                    continue
-                # Foreign-key integrity: only reference an existing artifact in this case.
-                art = self.session.get(Artifact, aid_int)
-                if art is None or art.case_id != self.case_id:
-                    continue
-                self.session.add(RelationshipSupport(relationship_id=rel.id, artifact_id=aid_int))
-                written += 1
-            for eid in evidence_ids:
-                try:
-                    eid_int = int(eid)
-                except (TypeError, ValueError):
-                    continue
-                ev = self.session.get(Evidence, eid_int)
-                if ev is None or ev.case_id != self.case_id:
-                    continue
-                self.session.add(RelationshipSupport(relationship_id=rel.id, evidence_id=eid_int))
-                written += 1
-        self.session.flush()
-        return written
+        return self.reconcile_support_incremental(rel_ids)
 
     def incremental(self, affected_artifact_ids, job_id: int | None = None) -> RelationshipStats:
         """Incrementally update relationships for affected artifacts.
@@ -355,6 +401,7 @@ class RelationshipBuilder:
         }
 
         wanted: set[tuple] = set()
+        affected_rel_ids: set[int] = set()
         for key, payload in pairs.items():
             wanted.add(key)
             row = existing.get(key)
@@ -378,6 +425,7 @@ class RelationshipBuilder:
             row.evidence_ids_json = json.dumps(payload["evidence_ids"])
             row.details_json = json.dumps(payload.get("details") or {})
             row.built_by_job_id = job_id
+            affected_rel_ids.add(row.id)
 
         # Only drop pending edges that touch the recomputed neighbourhood.
         for key, row in existing.items():
@@ -404,6 +452,9 @@ class RelationshipBuilder:
             stats.removed += 1
 
         self.session.flush()
+        # Reconcile support rows only for the affected relationships. Errors
+        # propagate to the caller so the transaction can be rolled back.
+        self.reconcile_support_incremental(affected_rel_ids)
         return stats
 
     # ------------------------------------------------------------------

@@ -839,11 +839,8 @@ class AnalysisService:
             stats = builder.incremental(artifact_ids, job_id=job.id)
         else:
             stats = builder.rebuild(job_id=job.id)
-        try:
-            builder.populate_support()
-            self.session.commit()
-        except Exception:
-            self.session.rollback()
+        # Support reconciliation is performed inside the builder methods; any
+        # failure propagates to the run() error handler which rolls back.
         self._check_cancelled(job)
         job.relationship_count = stats.created + stats.updated
         self.session.commit()

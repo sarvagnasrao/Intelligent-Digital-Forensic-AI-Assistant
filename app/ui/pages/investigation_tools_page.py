@@ -39,6 +39,15 @@ class InvestigationToolsPage(ResponsivePage):
         self._refresh_memory()
         self._refresh_watchlists()
 
+    def _authorize_case(self, session, *, write: bool = False):
+        """Require the authenticated actor to access the active case."""
+        from app.auth.service import AuthService
+
+        actor = self.nav.get_current_user() if self.nav and callable(
+            getattr(self.nav, "get_current_user", None)
+        ) else None
+        return AuthService(session).require_case_access(actor, self._case_id, write=write)
+
     def _build_leads_tab(self):
         w = QWidget()
         layout = QVBoxLayout(w)
@@ -60,6 +69,7 @@ class InvestigationToolsPage(ResponsivePage):
             from sqlalchemy import select
             session = get_session_factory()()
             try:
+                self._authorize_case(session)
                 rows = session.scalars(select(Finding).where(Finding.case_id == self._case_id).order_by(Finding.id.desc())).all()
                 for f in rows:
                     item = QListWidgetItem(f"[{f.status.value}] {f.title}")
@@ -93,6 +103,7 @@ class InvestigationToolsPage(ResponsivePage):
             from sqlalchemy import select
             session = get_session_factory()()
             try:
+                self._authorize_case(session)
                 rows = session.scalars(select(CaseMemory).where(CaseMemory.case_id == self._case_id).order_by(CaseMemory.id.desc())).all()
                 for m in rows:
                     self.memory_list.addItem(QListWidgetItem(f"[{m.status}] {m.memory_type}: {m.content[:120]}"))
@@ -135,6 +146,7 @@ class InvestigationToolsPage(ResponsivePage):
             from app.analysis.models import Watchlist
             session = get_session_factory()()
             try:
+                self._authorize_case(session, write=True)
                 session.add(Watchlist(case_id=self._case_id, name=name, pattern=pattern))
                 session.commit()
             finally:
@@ -153,6 +165,7 @@ class InvestigationToolsPage(ResponsivePage):
             from sqlalchemy import select
             session = get_session_factory()()
             try:
+                self._authorize_case(session)
                 rows = session.scalars(select(Watchlist).where(Watchlist.case_id == self._case_id)).all()
                 for wl in rows:
                     self.watchlist_list.addItem(QListWidgetItem(f"{wl.name}: {wl.pattern}"))
@@ -192,6 +205,7 @@ class InvestigationToolsPage(ResponsivePage):
             from app.artifacts.comparison_service import ArtifactComparisonService
             session = get_session_factory()()
             try:
+                self._authorize_case(session)
                 result = ArtifactComparisonService(session).compare(self._case_id, left, right)
             finally:
                 session.close()
@@ -230,6 +244,7 @@ class InvestigationToolsPage(ResponsivePage):
             from app.cases.bundle_service import CaseBundleService
             session = get_session_factory()()
             try:
+                self._authorize_case(session)
                 out = CaseBundleService(session).export_case(self._case_id, __import__("pathlib").Path(path))
             finally:
                 session.close()

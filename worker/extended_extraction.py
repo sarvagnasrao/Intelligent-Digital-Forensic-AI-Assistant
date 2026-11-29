@@ -81,21 +81,63 @@ def extract_browser_history_sqlite(file_content: bytes) -> str | None:
         return None
 
 
-def parse_registry_hive_unavailable() -> dict[str, Any]:
-    """Truthful unavailable state for native hive parsing."""
+def parse_registry_hive(file_content: bytes, max_records: int = 1000) -> dict[str, Any]:
+    """Parse a Windows Registry hive read-only via python-registry when available."""
+    import tempfile
+    from pathlib import Path
     try:
         import Registry  # type: ignore
-        return {"available": True}
     except Exception:
         return {"available": False, "reason": "python-registry is not installed"}
-
-
-def parse_evtx_unavailable() -> dict[str, Any]:
     try:
-        import Evtx  # type: ignore
-        return {"available": True}
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "hive"
+            path.write_bytes(file_content)
+            registry = Registry.Registry(str(path))
+            lines = []
+            count = 0
+            for key in registry.walk():
+                if count >= max_records:
+                    lines.append(f"[truncated at {max_records} keys]")
+                    break
+                values = []
+                for value in key.values():
+                    values.append(f"{value.name()}={value.value()}")
+                lines.append(f"[{key.path()}] " + " | ".join(values))
+                count += 1
+            return {"available": True, "text": "\n".join(lines), "records": count, "parser": "python-registry"}
+    except Exception as exc:
+        return {"available": False, "reason": f"Registry hive parse failed: {exc}"}
+
+
+def parse_evtx(file_content: bytes, max_events: int = 1000) -> dict[str, Any]:
+    """Parse a Windows EVTX log read-only via python-evtx when available."""
+    import tempfile
+    from pathlib import Path
+    try:
+        import Evtx.Evtx  # type: ignore
     except Exception:
         return {"available": False, "reason": "python-evtx is not installed"}
+    try:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "events.evtx"
+            path.write_bytes(file_content)
+            lines = []
+            count = 0
+            with Evtx.Evtx.Evtx(str(path)) as log:
+                for record in log.records():
+                    if count >= max_events:
+                        lines.append(f"[truncated at {max_events} events]")
+                        break
+                    try:
+                        xml = record.xml()
+                    except Exception:
+                        continue
+                    lines.append(xml)
+                    count += 1
+            return {"available": True, "text": "\n".join(lines), "records": count, "parser": "python-evtx"}
+    except Exception as exc:
+        return {"available": False, "reason": f"EVTX parse failed: {exc}"}
 
 
 def parse_registry_text(text: str) -> list[dict[str, str]]:
@@ -127,11 +169,31 @@ def parse_event_log_xml(text: str) -> list[dict[str, str]]:
 
 
 def extract_audio_video_metadata(file_content: bytes, ext: str) -> dict[str, Any] | None:
+    """Extract real audio/video metadata via mutagen using a temporary file path."""
+    import tempfile
+    from pathlib import Path
     try:
-        import mutagen
+        from mutagen import File as MutagenFile  # type: ignore
     except Exception:
         return {"available": False, "reason": "mutagen is not installed"}
-    return {"available": True, "note": "mutagen requires a file path; memory-only extraction unavailable"}
+    try:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / f"media{ext}"
+            path.write_bytes(file_content)
+            media = MutagenFile(str(path))
+            if media is None:
+                return {"available": True, "tags": {}, "info": {}, "parser": "mutagen"}
+            tags = {}
+            for key, value in (media.tags or {}).items():
+                tags[key] = str(value)[:500]
+            info = {}
+            for key in ("length", "bitrate", "samplerate", "channels", "bits_per_sample"):
+                value = getattr(media.info, key, None)
+                if value is not None:
+                    info[key] = str(value)
+            return {"available": True, "tags": tags, "info": info, "parser": "mutagen"}
+    except Exception as exc:
+        return {"available": False, "reason": f"Media metadata parse failed: {exc}"}
 
 
 def extract_ocr_text(file_content: bytes) -> dict[str, Any] | None:

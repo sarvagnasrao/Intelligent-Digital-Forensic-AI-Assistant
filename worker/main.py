@@ -1375,6 +1375,7 @@ def extract_text_content(
     extension: str | None,
     deep: bool = False,
     warnings: list[str] | None = None,
+    name: str | None = None,
 ) -> str | None:
     """Extract text content from file based on type.
 
@@ -1523,6 +1524,20 @@ def extract_text_content(
         except Exception:
             return None
 
+    # Native Windows Registry hives (named hives without .reg extension)
+    hive_names = ("ntuser.dat", "system", "software", "sam", "security", "default", "userdiff")
+    if name and name.lower() in hive_names and len(file_content) >= 4096:
+        try:
+            from .extended_extraction import parse_registry_hive
+        except ImportError:
+            from extended_extraction import parse_registry_hive
+        result = parse_registry_hive(file_content)
+        if result.get("available"):
+            return result.get("text") or None
+        if warnings is not None:
+            warnings.append(result.get("reason", "Registry hive extraction unavailable"))
+        return None
+
     # Windows Registry exports
     if ext == ".reg":
         try:
@@ -1538,8 +1553,19 @@ def extract_text_content(
             return "\n".join(f"{r['key']} | {r['name']} = {r['value']}" for r in records)
         return text or None
 
-    # Windows event logs (XML exports)
-    if ext in (".evtx", ".xml") and b"<Event" in file_content[:4096]:
+    # Windows event logs (native EVTX or XML exports)
+    if ext == ".evtx":
+        try:
+            from .extended_extraction import parse_evtx
+        except ImportError:
+            from extended_extraction import parse_evtx
+        result = parse_evtx(file_content)
+        if result.get("available"):
+            return result.get("text") or None
+        if warnings is not None:
+            warnings.append(result.get("reason", "EVTX extraction unavailable"))
+        return None
+    if ext == ".xml" and b"<Event" in file_content[:4096]:
         try:
             from .extended_extraction import parse_event_log_xml
         except ImportError:
@@ -1553,17 +1579,23 @@ def extract_text_content(
             return "\n".join(f"[Event] {e['system']} | {e['data']}" for e in events)
         return text or None
 
-    # Audio/video metadata
+    # Audio/video metadata (real mutagen parsing via temp file)
     if ext in (".mp3", ".mp4", ".wav", ".avi", ".mkv", ".mov", ".flac", ".ogg"):
         try:
-            import mutagen
-        except Exception:
+            from .extended_extraction import extract_audio_video_metadata
+        except ImportError:
+            from extended_extraction import extract_audio_video_metadata
+        result = extract_audio_video_metadata(file_content, ext)
+        if result is None or not result.get("available"):
             if warnings is not None:
-                warnings.append("mutagen is not installed; audio/video metadata unavailable")
+                warnings.append((result or {}).get("reason", "audio/video metadata unavailable"))
             return None
-        if warnings is not None:
-            warnings.append("audio/video metadata extraction requires a file path; unavailable in memory-only mode")
-        return None
+        lines = [f"[{result.get('parser', 'media')} metadata]"]
+        for key, value in (result.get("tags") or {}).items():
+            lines.append(f"{key}: {value}")
+        for key, value in (result.get("info") or {}).items():
+            lines.append(f"{key}: {value}")
+        return "\n".join(lines)
 
     # Images - EXIF data and optional OCR
     if ext in (".jpg", ".jpeg", ".png", ".tiff", ".tif") or (mime_type and mime_type.startswith("image/")):
@@ -1726,7 +1758,7 @@ def walk_and_extract_artifacts(
                         else:
                             content_text = extract_text_content(
                                 file_bytes, mime_type, ext, deep=deep_extraction,
-                                warnings=extraction_warnings,
+                                warnings=extraction_warnings, name=name,
                             )
                             if extraction_warnings:
                                 kind = "PDF" if ext.lower() == ".pdf" else "SQLite" if ext.lower() in (".sqlite", ".db", ".db3") else "Office" if ext.lower() in (".docx", ".xlsx", ".pptx") else "text"

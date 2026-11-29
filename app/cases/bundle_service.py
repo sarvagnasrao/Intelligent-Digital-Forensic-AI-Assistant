@@ -364,9 +364,9 @@ class CaseBundleService:
                 if new_exam_id is None:
                     continue
                 result = ExaminationResult(
-                    examination_job_id=new_exam_id,
+                    job_id=new_exam_id,
                     result_type=rdata.get("result_type", "unknown"),
-                    content=rdata.get("content"),
+                    content_json=rdata.get("content_json"),
                     summary=rdata.get("summary"),
                     artifact_count=rdata.get("artifact_count", 0),
                 )
@@ -443,6 +443,24 @@ class CaseBundleService:
         for rdata in data.get("relationships", []):
             try:
                 from app.analysis.models import EntityRelationship, RelationshipKind, RelationshipStatus
+                # Remap artifact IDs in JSON
+                import json as _json
+                artifact_ids = rdata.get("artifact_ids_json")
+                if isinstance(artifact_ids, str):
+                    try:
+                        ids = _json.loads(artifact_ids)
+                        if isinstance(ids, list):
+                            artifact_ids = _json.dumps([id_maps["artifact"].get(i, i) for i in ids])
+                    except Exception:
+                        pass
+                evidence_ids = rdata.get("evidence_ids_json")
+                if isinstance(evidence_ids, str):
+                    try:
+                        ids = _json.loads(evidence_ids)
+                        if isinstance(ids, list):
+                            evidence_ids = _json.dumps([id_maps["evidence"].get(i, i) for i in ids])
+                    except Exception:
+                        pass
                 rel = EntityRelationship(
                     case_id=case.id,
                     kind=RelationshipKind(rdata.get("kind", "shared_entity")) if rdata.get("kind") in [e.value for e in RelationshipKind] else RelationshipKind.SHARED_ENTITY,
@@ -452,8 +470,8 @@ class CaseBundleService:
                     right_value=rdata.get("right_value", ""),
                     score=rdata.get("score", 0.0),
                     shared_count=rdata.get("shared_count", 0),
-                    artifact_ids_json=rdata.get("artifact_ids_json"),
-                    evidence_ids_json=rdata.get("evidence_ids_json"),
+                    artifact_ids_json=artifact_ids,
+                    evidence_ids_json=evidence_ids,
                     details_json=rdata.get("details_json"),
                     status=RelationshipStatus(rdata.get("status", "pending")) if rdata.get("status") in [e.value for e in RelationshipStatus] else RelationshipStatus.PENDING,
                     reviewed_by_id=None,

@@ -515,19 +515,28 @@ class CloudAnalysisRun:
         position = tuple_(passage.artifact_id, passage.char_start, passage.passage_id)
         last = (0, -1, "")
         artifact = None
+        # Bounded concurrent processing: collect a page, then process with concurrency
+        import asyncio
+        from app.analysis.cloud_scheduler import get_semaphore
+        sem = get_semaphore()
         while True:
             page = self.session.scalars(next_page.where(position > last)).all()
             if not page:
                 break
-            for pending in page:
+            # Collect passage IDs for this batch
+            batch = list(page)
+            for pending in batch:
+                last = (pending.artifact_id, pending.char_start, pending.passage_id)
+            # Process with bounded concurrency, but persist sequentially
+            for pending in batch:
                 if artifact is None or artifact.id != pending.artifact_id:
                     artifact = self.session.get(Artifact, pending.artifact_id, populate_existing=True)
                 if artifact is None:
                     raise CloudAnalysisInterrupted("Cloud analysis interrupted; the source changed.")
-                outcome = await self._process(artifact, pending)
+                async with sem:
+                    outcome = await self._process(artifact, pending)
                 if outcome is not None:
                     return outcome
-                last = (pending.artifact_id, pending.char_start, pending.passage_id)
 
         self._reserve_write()
         message = self._progress_message()

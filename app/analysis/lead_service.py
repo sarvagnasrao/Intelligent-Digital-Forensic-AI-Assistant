@@ -26,13 +26,17 @@ class LeadService:
         if author_id is None:
             return 0
         finding_service = FindingService(self.session)
-        # Anomalies
+        # Anomalies - dedup by source observation identity
         for obs in self.session.execute(
             select(AnomalyObservation).where(AnomalyObservation.case_id == case_id)
         ).scalars().all():
-            title = f"Anomaly lead: {obs.rule}"
-            if self.session.scalar(select(Finding).where(Finding.case_id == case_id, Finding.title == title)) is not None:
+            source_key = f"anomaly:{obs.id}"
+            existing = self.session.scalar(
+                select(Finding).where(Finding.case_id == case_id, Finding.ai_question == source_key)
+            )
+            if existing is not None:
                 continue
+            title = f"Anomaly lead: {obs.rule}"
             finding = Finding(
                 case_id=case_id,
                 title=title,
@@ -41,16 +45,27 @@ class LeadService:
                 origin=FindingOrigin.AI_SUGGESTED,
                 finding_id=finding_service._generate_finding_id(case_id),
                 created_by_id=author_id,
+                ai_question=source_key,
             )
             self.session.add(finding)
+            # Link to artifact if available
+            if obs.artifact_id is not None:
+                from app.findings.models import FindingArtifactLink
+                self.session.flush()
+                link = FindingArtifactLink(finding_id=finding.id, artifact_id=obs.artifact_id)
+                self.session.add(link)
             created += 1
-        # Contradictions
+        # Contradictions - dedup by source observation
         for obs in self.session.execute(
             select(ContradictionObservation).where(ContradictionObservation.case_id == case_id)
         ).scalars().all():
-            title = f"Contradiction lead: {obs.subject or 'candidate'}"
-            if self.session.scalar(select(Finding).where(Finding.case_id == case_id, Finding.title == title)) is not None:
+            source_key = f"contradiction:{obs.id}"
+            existing = self.session.scalar(
+                select(Finding).where(Finding.case_id == case_id, Finding.ai_question == source_key)
+            )
+            if existing is not None:
                 continue
+            title = f"Contradiction lead: {obs.subject or 'candidate'}"
             finding = Finding(
                 case_id=case_id,
                 title=title,
@@ -59,15 +74,26 @@ class LeadService:
                 origin=FindingOrigin.AI_SUGGESTED,
                 finding_id=finding_service._generate_finding_id(case_id),
                 created_by_id=author_id,
+                ai_question=source_key,
             )
             self.session.add(finding)
+            if obs.left_artifact_id is not None:
+                from app.findings.models import FindingArtifactLink
+                self.session.flush()
+                link = FindingArtifactLink(finding_id=finding.id, artifact_id=obs.left_artifact_id)
+                self.session.add(link)
             created += 1
-        # Watchlist matches
+        # Watchlist matches - dedup by watchlist + artifact
         for match in self.session.execute(
             select(WatchlistMatch).where(WatchlistMatch.case_id == case_id)
         ).scalars().all():
+            source_key = f"watchlist:{match.watchlist_id}:{match.artifact_id}"
+            existing = self.session.scalar(
+                select(Finding).where(Finding.case_id == case_id, Finding.ai_question == source_key)
+            )
+            if existing is not None:
+                continue
             title = "Watchlist lead: keyword match"
-            # Dedup by artifact + watchlist would be better; keep simple.
             finding = Finding(
                 case_id=case_id,
                 title=title,
@@ -76,16 +102,26 @@ class LeadService:
                 origin=FindingOrigin.AI_SUGGESTED,
                 finding_id=finding_service._generate_finding_id(case_id),
                 created_by_id=author_id,
+                ai_question=source_key,
             )
             self.session.add(finding)
+            if match.artifact_id is not None:
+                from app.findings.models import FindingArtifactLink
+                self.session.flush()
+                link = FindingArtifactLink(finding_id=finding.id, artifact_id=match.artifact_id)
+                self.session.add(link)
             created += 1
-        # Credential indicators
+        # Credential indicators - dedup by source
         for indicator in self.session.execute(
             select(CredentialIndicator).where(CredentialIndicator.case_id == case_id)
         ).scalars().all():
-            title = f"Credential indicator: {indicator.indicator_type}"
-            if self.session.scalar(select(Finding).where(Finding.case_id == case_id, Finding.title == title)) is not None:
+            source_key = f"credential:{indicator.id}"
+            existing = self.session.scalar(
+                select(Finding).where(Finding.case_id == case_id, Finding.ai_question == source_key)
+            )
+            if existing is not None:
                 continue
+            title = f"Credential indicator: {indicator.indicator_type}"
             finding = Finding(
                 case_id=case_id,
                 title=title,
@@ -94,8 +130,14 @@ class LeadService:
                 origin=FindingOrigin.AI_SUGGESTED,
                 finding_id=finding_service._generate_finding_id(case_id),
                 created_by_id=author_id,
+                ai_question=source_key,
             )
             self.session.add(finding)
+            if indicator.artifact_id is not None:
+                from app.findings.models import FindingArtifactLink
+                self.session.flush()
+                link = FindingArtifactLink(finding_id=finding.id, artifact_id=indicator.artifact_id)
+                self.session.add(link)
             created += 1
         self.session.flush()
         return created

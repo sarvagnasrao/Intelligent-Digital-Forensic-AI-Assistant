@@ -25,7 +25,11 @@ class ContradictionService:
             ).scalars().all())
             entities_by_artifact[artifact.id] = rows
 
-        self.session.execute(delete(ContradictionObservation).where(ContradictionObservation.case_id == case_id))
+        # Preserve reviewed observations; only remove pending ones for re-evaluation
+        self.session.execute(delete(ContradictionObservation).where(
+            ContradictionObservation.case_id == case_id,
+            ContradictionObservation.review_status == "pending",
+        ))
         written = 0
         # Group artifacts by shared entity value to avoid quadratic scans.
         value_to_artifacts: dict[str, set[int]] = {}

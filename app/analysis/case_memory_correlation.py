@@ -20,6 +20,7 @@ def _identifiers(text: str) -> list[str]:
         r"\b[0-9a-fA-F]{32,64}\b",
         r"\b\d{1,3}(?:\.\d{1,3}){3}\b",
         r"\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b",
+        r"\b(?:Inc|Corp|LLC|Ltd|Co)\b",
     ):
         for match in re.finditer(pattern, text):
             found.add(match.group(0))
@@ -64,10 +65,11 @@ def correlate_memory(session: Session, case_id: int, memory_id: int) -> int:
             continue
 
         # Dedup: skip if a finding already references this memory+identifier.
+        source_key = f"memory:{memory_id}:{identifier}"
         existing = session.scalar(
             select(Finding).where(
                 Finding.case_id == case_id,
-                Finding.title == f"Memory lead: {identifier}",
+                Finding.ai_question == source_key,
             )
         )
         if existing is not None:
@@ -100,6 +102,7 @@ def correlate_memory(session: Session, case_id: int, memory_id: int) -> int:
             origin=FindingOrigin.AI_SUGGESTED,
             ai_citations_json=__import__("json").dumps(citations),
             created_by_id=author_id,
+            ai_question=source_key,
         )
         session.add(finding)
         session.flush()
@@ -115,9 +118,10 @@ def correlate_memory(session: Session, case_id: int, memory_id: int) -> int:
 
 
 def reconsider_leads_for_memory(session: Session, case_id: int, memory_id: int) -> int:
-    """Mark leads linked to a memory (or all memory leads) for reconsideration.
+    """Re-evaluate leads linked to a corrected or rejected memory.
 
-    Used when a memory is corrected or rejected. Returns number of leads updated.
+    Marks dependent leads for reconsideration and re-runs correlation
+    for the corrected memory. Returns number of leads updated.
     """
     from sqlalchemy import select
 
@@ -130,10 +134,15 @@ def reconsider_leads_for_memory(session: Session, case_id: int, memory_id: int) 
         finding = session.get(Finding, finding_id)
         if finding is None or finding.case_id != case_id:
             continue
+        # Mark for reconsideration
         if "RECONSIDER" not in (finding.description or ""):
             finding.description = (finding.description or "") + "\n[RECONSIDER: source memory corrected or rejected]"
             updated += 1
-    # Also flag any memory lead whose memory was superseded by this one.
+        # Reset to draft for re-evaluation
+        from app.findings.models import FindingStatus
+        if finding.status not in (FindingStatus.VERIFIED, FindingStatus.REJECTED):
+            finding.status = FindingStatus.DRAFT
+    # Also handle superseded memories
     superseded = session.scalars(
         select(CaseMemory).where(CaseMemory.superseded_by_id == memory_id)
     ).all()

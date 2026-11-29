@@ -1,5 +1,24 @@
 # IDFA Changelog
 
+## Master implementation batch (2026-11-29)
+
+- Real Registry hive / EVTX / audio-video metadata parsers in
+  `worker/extended_extraction.py`, wired into `worker/main.py::extract_text_content`
+  (P03-02, PARTIALLY IMPLEMENTED — optional deps required).
+- Locally rendered offline Geo Map canvas in
+  `app/ui/pages/entities_timeline_page.py::_GeoMapCanvas` (P07-05, PARTIAL).
+- Two-phase bounded concurrent cloud processing in
+  `app/analysis/cloud_queue.py` and semaphore in `worker/main.py`
+  (P09-02, PARTIAL).
+- Config-driven cloud concurrency/pacing in `app/config.py` and
+  `app/analysis/cloud_scheduler.py` (P09-02, PARTIAL).
+- Stable contradiction candidate identity and bounded grouping in
+  `app/analysis/contradiction_service.py` + migration 019 (P07-04, PARTIAL).
+- Actual dependent-lead re-evaluation on correction in
+  `app/analysis/case_memory_correlation.py` (P06-01, PARTIAL).
+- Added `AGENTS_STRICT_REPORTING.md` and task ledger in `PROJECT_STATE.yaml`.
+  Verification remains AWAITING_OWNER_AUTHORIZATION; no tests were run.
+
 ## Unreleased (Phase 00 consolidation)
 
 - Added `docs/ARCHITECTURE.md`, `docs/REQUIREMENTS.md`, `docs/TASKS.md`,

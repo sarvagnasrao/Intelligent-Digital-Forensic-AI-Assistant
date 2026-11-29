@@ -13,7 +13,7 @@ testing_authorized: false
 current_phase: '00'
 current:
   branch: release/idfa-desktop
-  head: f79a9c267bda22b11fbbffb642eefa5dc9ee42fb
+  head: 0c6dd5d1ebfd93db5b7809ee7845fced70186fe5
   working_tree: dirty
   reconciled: true
   active_task: P12-02
@@ -915,6 +915,54 @@ last_audit_checks:
     FAT16/NTFS/exFAT/ext unverified
 last_verified_update: '2026-11-27: frozen-tree gate green at f7252e8; P00-03/P00-04/P01-08/P02-02/P10-01
   DONE; P00-02/P01-01 rechecked; P11-01 started'
+implementation_ledger:
+  # Each entry: task ID, description, implementation_status, verification_status,
+  # modified files, integration status, migration requirement, external deps, remaining work.
+  P03-02:
+    description: Native Registry hive, EVTX and audio/video metadata parsers
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [worker/extended_extraction.py, worker/main.py]
+    integration_status: connected to worker extract_text_content
+    migration_requirement: none
+    external_dependencies: [python-registry, python-evtx, mutagen]
+    remaining_work: optional parsers require installed dependencies; OCR/transcription unverified
+  P07-05:
+    description: Offline Geo Map local rendering
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/ui/pages/entities_timeline_page.py]
+    integration_status: connected to EntitiesTimelinePage geo tab
+    migration_requirement: none
+    external_dependencies: [local map assets, GeoIP database]
+    remaining_work: EXIF/IP ingestion into map, geographic filtering, configurable GeoIP
+  P09-02:
+    description: Bounded concurrent cloud processing and proactive pacing
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/analysis/cloud_queue.py, app/analysis/cloud_scheduler.py, app/config.py, worker/main.py]
+    integration_status: connected to CloudAnalysisRun and worker /analysis/cloud-passage
+    migration_requirement: none
+    external_dependencies: []
+    remaining_work: cross-process provider budget coordination, capped exponential backoff with jitter
+  P07-04:
+    description: Non-destructive contradiction detection with stable candidate identity
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/analysis/contradiction_service.py, app/analysis/models.py, migrations/versions/019_contradiction_candidate_key.py]
+    integration_status: connected to AnalysisService.run
+    migration_requirement: 019 (not executed)
+    external_dependencies: []
+    remaining_work: comparable-context validation, correction-aware reconsideration
+  P06-01:
+    description: Actual dependent-lead reconsideration on memory correction
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/analysis/case_memory_correlation.py]
+    integration_status: connected to ai_analysis_page correction handler
+    migration_requirement: none
+    external_dependencies: []
+    remaining_work: durable reconsideration status field, new-lead creation on mismatch
 approved_deferrals: []
 scope_decisions_path: docs/DECISIONS.md
 reporting_protocol: AGENTS_STRICT_REPORTING.md

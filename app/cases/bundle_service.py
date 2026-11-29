@@ -7,6 +7,7 @@ re-verify each original evidence source before it can be treated as available.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import zipfile
 from datetime import date, datetime
@@ -203,7 +204,7 @@ class CaseBundleService:
             payload = archive.read(_MANIFEST_NAME)
             digest_text = archive.read(_DIGEST_NAME).decode("ascii").strip()
         actual_digest = hashlib.sha256(payload).hexdigest()
-        if not digest_text or not hashlib.compare_digest(actual_digest, digest_text):
+        if not digest_text or not hmac.compare_digest(actual_digest, digest_text):
             raise ValueError("Case bundle SHA-256 integrity verification failed.")
         try:
             manifest = json.loads(payload)

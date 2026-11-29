@@ -216,7 +216,6 @@ class NavItemDelegate(QStyledItemDelegate):
         "AI Analysis": "ai",
         "Entities & Timeline": "entities",
         "Findings": "audit",
-        "Investigation Tools": "search",
         "Reports": "report",
         "Audit & Custody": "link",
     }

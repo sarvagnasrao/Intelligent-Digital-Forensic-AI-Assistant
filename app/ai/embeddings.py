@@ -193,7 +193,7 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
 
     # Perform the actual provider calls against the unique (uncached) inputs.
     miss_texts = [unique_texts[i] for i in cache_miss_indices]
-    miss_vectors: list[list[float]] = []
+    embedded_unique: list[list[float]] = []
     for start in range(0, len(miss_texts), size):
         chunk = miss_texts[start:start + size]
         try:

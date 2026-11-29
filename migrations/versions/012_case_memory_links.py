@@ -25,13 +25,14 @@ def upgrade() -> None:
         sa.Column("finding_id", sa.Integer(), sa.ForeignKey("findings.id", ondelete="CASCADE"), nullable=False),
         sa.Column("relation", sa.String(length=32), nullable=False, server_default="supports"),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.UniqueConstraint("memory_id", "finding_id", name="uq_case_memory_lead"),
     )
     op.create_index("ix_case_memory_lead_memory", "case_memory_leads", ["memory_id"])
     op.create_index("ix_case_memory_lead_finding", "case_memory_leads", ["finding_id"])
+    op.create_unique_constraint("uq_case_memory_lead", "case_memory_leads", ["memory_id", "finding_id"])
 
 
 def downgrade() -> None:
+    op.drop_constraint("uq_case_memory_lead", "case_memory_leads", type_="unique")
     op.drop_index("ix_case_memory_lead_finding", table_name="case_memory_leads")
     op.drop_index("ix_case_memory_lead_memory", table_name="case_memory_leads")
     op.drop_table("case_memory_leads")

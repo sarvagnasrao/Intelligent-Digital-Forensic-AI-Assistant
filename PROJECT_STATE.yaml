@@ -16,8 +16,8 @@ current:
   head: d5f9e53a14ae761d82c6946b896fecff8afba583
   working_tree: dirty
   reconciled: true
-  active_task: P06-01
-  next_eligible_task: P11-01
+  active_task: P12-02
+  next_eligible_task: P12-03
   next_action: 'P11-01: verify safe worker reuse and restart with the new routes
     when runtime checks are authorized. P06-01 requires a synthetic case
     acceptance run for the cloud evidence pipeline.'

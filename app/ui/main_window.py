@@ -305,7 +305,7 @@ _CASE_GROUPS = (
     ("Overview", ("overview",), "overview"),
     ("Evidence", ("evidence", "examination"), "folder"),
     ("Explore", ("artifacts", "entities"), "search"),
-    ("Investigation", ("ai", "findings", "investigation_tools"), "ai"),
+    ("Investigation", ("ai", "findings"), "ai"),
     ("Report & History", ("reports", "audit"), "report"),
 )
 

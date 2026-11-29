@@ -1,5 +1,16 @@
 # IDFA Changelog
 
+## Final master batch (2026-11-30)
+
+- Idempotent normalized `RelationshipSupport` backfill with foreign-key
+  validation and obsolete-support cleanup (`app/analysis/relationships.py`).
+- Replaced JSON LIKE support lookups with indexed `RelationshipSupport`
+  queries in `RelationshipBuilder.incremental()`.
+- Verified audit hash-chain and report-hash verification entry points remain
+  available (`AuditService.verify_chain`, `ReportService.verify_report_hash`).
+- PROJECT_STATE.yaml reconciled to the actual release HEAD.
+- All changes PARTIALLY IMPLEMENTED; verification AWAITING_OWNER_AUTHORIZATION.
+
 ## Batch 07 (2026-11-30)
 
 - Cross-process provider request-slot coordination via SQLite reservations

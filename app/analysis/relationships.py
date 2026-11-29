@@ -218,20 +218,34 @@ class RelationshipBuilder:
         return stats
 
     def populate_support(self) -> int:
-        """Populate normalized RelationshipSupport rows from existing edges."""
+        """Idempotently populate normalized RelationshipSupport rows.
+
+        Existing support rows for the case's relationships are removed within
+        the current transaction before rebuilding, so repeated runs cannot
+        create duplicates and obsolete references are cleaned up. Reviewed
+        relationships themselves are never modified here.
+        """
         import json
         from app.analysis.models import RelationshipSupport
-        # Clear existing support rows for this case's relationships.
+        from app.evidence.models import Evidence
+        from sqlalchemy import delete
+
         rels = list(self.session.execute(
             select(EntityRelationship).where(EntityRelationship.case_id == self.case_id)
         ).scalars().all())
+        rel_ids = [rel.id for rel in rels]
+        if not rel_ids:
+            return 0
+        # Remove obsolete support rows for these relationships.
+        self.session.execute(
+            delete(RelationshipSupport).where(RelationshipSupport.relationship_id.in_(rel_ids))
+        )
         written = 0
         for rel in rels:
             try:
                 artifact_ids = json.loads(rel.artifact_ids_json or "[]")
             except (TypeError, ValueError):
                 artifact_ids = []
-            evidence_ids = []
             try:
                 evidence_ids = json.loads(rel.evidence_ids_json or "[]")
             except (TypeError, ValueError):
@@ -241,23 +255,21 @@ class RelationshipBuilder:
                     aid_int = int(aid)
                 except (TypeError, ValueError):
                     continue
-                # Ensure artifact exists
-                art = self.session.get(Artifact, aid_int) if False else None
-                # Just create support row
-                self.session.add(RelationshipSupport(
-                    relationship_id=rel.id,
-                    artifact_id=aid_int,
-                ))
+                # Foreign-key integrity: only reference an existing artifact in this case.
+                art = self.session.get(Artifact, aid_int)
+                if art is None or art.case_id != self.case_id:
+                    continue
+                self.session.add(RelationshipSupport(relationship_id=rel.id, artifact_id=aid_int))
                 written += 1
             for eid in evidence_ids:
                 try:
                     eid_int = int(eid)
                 except (TypeError, ValueError):
                     continue
-                self.session.add(RelationshipSupport(
-                    relationship_id=rel.id,
-                    evidence_id=eid_int,
-                ))
+                ev = self.session.get(Evidence, eid_int)
+                if ev is None or ev.case_id != self.case_id:
+                    continue
+                self.session.add(RelationshipSupport(relationship_id=rel.id, evidence_id=eid_int))
                 written += 1
         self.session.flush()
         return written
@@ -312,16 +324,22 @@ class RelationshipBuilder:
             ).all()
         )
         from sqlalchemy import or_
-        # Also load edges whose JSON source-support arrays reference an affected
-        # artifact primary key, so their support can be updated correctly.
-        support_conditions = [
-            EntityRelationship.artifact_ids_json.like(f"%{aid}%") for aid in sorted(affected)[:100]
-        ]
+        from app.analysis.models import RelationshipSupport
+
+        # Indexed support lookup: query the normalized support table for edges
+        # whose supporting artifacts are affected. This replaces fragile JSON
+        # LIKE matching that could correlate unrelated numeric IDs.
+        support_rel_ids = self.session.execute(
+            select(RelationshipSupport.relationship_id).where(
+                RelationshipSupport.artifact_id.in_(list(affected)[:400])
+            )
+        ).scalars().all()
         conditions = [
             EntityRelationship.left_value.in_(list(affected_values)[:400]),
             EntityRelationship.right_value.in_(list(affected_values)[:400]),
         ]
-        conditions.extend(support_conditions)
+        if support_rel_ids:
+            conditions.append(EntityRelationship.id.in_(list(support_rel_ids)[:400]))
         existing = {
             _pair_key(
                 row.kind,

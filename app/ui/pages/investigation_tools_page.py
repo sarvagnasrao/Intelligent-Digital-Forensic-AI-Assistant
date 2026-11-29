@@ -302,7 +302,32 @@ class InvestigationToolsPage(ResponsivePage):
         user, session = result
         try:
             from app.cases.bundle_service import CaseBundleService
-            res = CaseBundleService(session, actor=user).import_case(__import__("pathlib").Path(path))
+            import json
+            from pathlib import Path
+            # Preview
+            p = Path(path)
+            if not CaseBundleService(session, actor=user).verify_bundle(p):
+                QMessageBox.warning(self, "Bundle", "Integrity check failed.")
+                session.close()
+                return
+            data = json.loads(p.read_bytes().decode("utf-8"))
+            preview = (
+                f"Bundle version: {data.get('version')}\n"
+                f"Case: {data.get('case', {}).get('title')}\n"
+                f"Evidence: {len(data.get('evidence', []))}\n"
+                f"Artifacts: {len(data.get('artifacts', []))}\n"
+                f"Findings: {len(data.get('findings', []))}\n"
+                f"Memory: {len(data.get('memories', []))}\n"
+                f"Anomalies: {len(data.get('anomalies', []))}\n"
+            )
+            confirm = QMessageBox.question(
+                self, "Confirm import", preview + "\nProceed with import?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if confirm != QMessageBox.StandardButton.Yes:
+                session.close()
+                return
+            res = CaseBundleService(session, actor=user).import_case(p)
             session.commit()
             self.bundle_output.setPlainText(str(res))
         except Exception as exc:

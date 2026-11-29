@@ -330,6 +330,9 @@ class AnalysisConfig(BaseModel):
     cloud_requests_per_minute: int = 0  # 0 disables proactive pacing
     cloud_max_retries: int = 3
     cloud_max_retry_delay: int = 60
+    # Optional local GeoIP2 database and offline map asset directory.
+    geoip_db_path: str = ""
+    offline_map_dir: str = ""
 
     build_timeline: bool = True
     build_relationships: bool = True

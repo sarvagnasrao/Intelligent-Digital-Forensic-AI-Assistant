@@ -1,5 +1,20 @@
 # IDFA Changelog
 
+## Batch 06 (2026-11-30)
+
+- Config-driven worker cloud concurrency trusted-config sync and capped
+  exponential backoff with jitter (`worker/main.py`,
+  `app/analysis/cloud_scheduler.py`, `app/config.py`, `app/analysis/cloud_queue.py`).
+- Non-destructive, sliding-window contradiction detection with affected-artifact
+  scoping (`app/analysis/contradiction_service.py`, `app/analysis/service.py`).
+- Neighbourhood-only relationship loading in incremental graph
+  (`app/analysis/relationships.py`).
+- Lead review routed through FindingService with review notes
+  (`app/ui/pages/investigation_tools_page.py`).
+- EXIF/IP geographic ingestion into local Geo Map (`app/analysis/geo.py`,
+  `app/ui/pages/entities_timeline_page.py`, `app/config.py`).
+- All statuses PARTIALLY IMPLEMENTED; verification AWAITING_OWNER_AUTHORIZATION.
+
 ## Master implementation batch (2026-11-29)
 
 - Real Registry hive / EVTX / audio-video metadata parsers in

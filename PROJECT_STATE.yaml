@@ -13,7 +13,7 @@ testing_authorized: false
 current_phase: '00'
 current:
   branch: release/idfa-desktop
-  head: 0c6dd5d1ebfd93db5b7809ee7845fced70186fe5
+  head: 4fbe97dd36f4438c3b0fa05e9ef59cf922f655db
   working_tree: dirty
   reconciled: true
   active_task: P12-02
@@ -963,6 +963,51 @@ implementation_ledger:
     migration_requirement: none
     external_dependencies: []
     remaining_work: durable reconsideration status field, new-lead creation on mismatch
+  P09-02-backoff:
+    description: Config-driven worker concurrency and capped backoff with jitter
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [worker/main.py, app/analysis/cloud_scheduler.py, app/config.py, app/analysis/cloud_queue.py]
+    integration_status: connected to worker cloud route and CloudAnalysisRun
+    migration_requirement: none
+    external_dependencies: []
+    remaining_work: interactive priority, fair scheduling, cross-process budget for non-evidence paths
+  P07-04-incremental:
+    description: Non-destructive incremental contradiction detection
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/analysis/contradiction_service.py, app/analysis/service.py]
+    integration_status: connected to AnalysisService.run
+    migration_requirement: none
+    external_dependencies: []
+    remaining_work: comparable-context validation, correction-aware reconsideration
+  P06-02-graph:
+    description: Neighbourhood-only relationship loading
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/analysis/relationships.py]
+    integration_status: connected to AnalysisService._build_relationships
+    migration_requirement: none
+    external_dependencies: []
+    remaining_work: JSON support queries, cross-neighbour edges
+  P08-01-review:
+    description: Lead review via FindingService
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/ui/pages/investigation_tools_page.py]
+    integration_status: connected to InvestigationToolsPage leads tab
+    migration_requirement: none
+    external_dependencies: []
+    remaining_work: review history UI, reopen policy
+  P07-05-geo:
+    description: EXIF/IP geographic ingestion into local map
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/analysis/geo.py, app/ui/pages/entities_timeline_page.py, app/config.py]
+    integration_status: connected to EntitiesTimelinePage geo tab
+    migration_requirement: none
+    external_dependencies: [geoip2, local GeoIP database, offline map assets]
+    remaining_work: offline map asset loading, geographic filtering
 approved_deferrals: []
 scope_decisions_path: docs/DECISIONS.md
 reporting_protocol: AGENTS_STRICT_REPORTING.md

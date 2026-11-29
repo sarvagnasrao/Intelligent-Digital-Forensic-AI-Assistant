@@ -831,7 +831,19 @@ class EntitiesTimelinePage(ResponsivePage):
         truncated_artifacts = len(rows) > GEO_ARTIFACT_LIMIT
         capped = False
         geo_points = []
+        from app.analysis.geo import extract_exif_gps, extract_public_ips, lookup_ip_geo
+        from app.config import get_config
+        geoip_db = getattr(get_config().analysis, "geoip_db_path", "")
         for artifact_id, name, path, evidence_id, text in rows[:GEO_ARTIFACT_LIMIT]:
+            # Recorded EXIF GPS (exact as recorded by the camera).
+            for lat, lon in extract_exif_gps(text or ""):
+                geo_points.append((lat, lon, "exact", f"{name} ({artifact_id}) - EXIF GPS"))
+            # Approximate IP geolocation via local GeoIP DB only.
+            for ip in extract_public_ips(text or ""):
+                found = lookup_ip_geo(ip, geoip_db or None)
+                if found is not None:
+                    lat, lon, label = found
+                    geo_points.append((lat, lon, "ip_approx", f"{name} ({artifact_id}) - {ip} ({label})"))
             for lat, lon, start, end, quote in extract_coordinates(
                 text or "", GEO_RESULT_LIMIT + 1
             ):

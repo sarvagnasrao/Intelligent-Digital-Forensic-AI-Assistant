@@ -130,16 +130,39 @@ def reconsider_leads_for_memory(session: Session, case_id: int, memory_id: int) 
         select(CaseMemoryLead.finding_id).where(CaseMemoryLead.memory_id == memory_id)
     ).all()
     updated = 0
+    memory = session.get(CaseMemory, memory_id)
+    corrected_ids = set(_identifiers(memory.content)) if memory is not None else set()
+    if memory is not None and memory.extracted_identifiers:
+        corrected_ids.update(memory.extracted_identifiers.split(","))
+    from app.findings.models import FindingArtifactLink, FindingStatus
     for finding_id in linked_finding_ids:
         finding = session.get(Finding, finding_id)
         if finding is None or finding.case_id != case_id:
             continue
-        # Mark for reconsideration
-        if "RECONSIDER" not in (finding.description or ""):
-            finding.description = (finding.description or "") + "\n[RECONSIDER: source memory corrected or rejected]"
-            updated += 1
-        # Reset to draft for re-evaluation
-        from app.findings.models import FindingStatus
+        # Actual re-evaluation: check whether supporting artifacts still match
+        # the corrected memory's identifiers.
+        artifact_ids = session.scalars(
+            select(FindingArtifactLink.artifact_id).where(FindingArtifactLink.finding_id == finding_id)
+        ).all()
+        still_supported = False
+        for aid in artifact_ids:
+            art = session.get(Artifact, aid)
+            if art is None:
+                continue
+            text = art.content_text or ""
+            if any(identifier in text for identifier in corrected_ids):
+                still_supported = True
+                break
+        if not still_supported and artifact_ids:
+            if "UNSUPPORTED after correction" not in (finding.description or ""):
+                finding.description = (finding.description or "") + "\n[UNSUPPORTED after correction: no supporting artifact matches corrected memory]"
+                finding.status = FindingStatus.DRAFT
+                updated += 1
+        elif still_supported:
+            if "RECONSIDER" not in (finding.description or ""):
+                finding.description = (finding.description or "") + "\n[RECONSIDER: source memory corrected — re-evaluated, association retained]"
+                updated += 1
+        # Never overwrite verified or rejected investigator decisions.
         if finding.status not in (FindingStatus.VERIFIED, FindingStatus.REJECTED):
             finding.status = FindingStatus.DRAFT
     # Also handle superseded memories

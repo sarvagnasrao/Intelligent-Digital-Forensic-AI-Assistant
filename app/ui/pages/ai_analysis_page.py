@@ -2622,72 +2622,124 @@ class AIAnalysisPage(ResponsivePage):
     def _handle_correction(self, note: str, user) -> None:
         from app.ai.models import CaseMemory
         from app.analysis.case_memory_correlation import correlate_memory
+        from sqlalchemy import select
         import re
 
         if not note:
             QMessageBox.warning(self, "Correction", "Enter the corrected information after 'Correct:'.")
             return
+
+        # An explicit target is safest: "Correct #12: ..." addresses memory 12.
+        # Without one, only a single, clearly best lexical match may be selected.
+        raw_note = note.strip()
+        explicit = re.match(r"^(?:memory\\s*)?#(\\d+)\\s*:\\s*(.+)$", raw_note, re.IGNORECASE)
+        target_id = int(explicit.group(1)) if explicit else None
+        correction_text = explicit.group(2).strip() if explicit else raw_note
+        if not correction_text:
+            QMessageBox.warning(self, "Correction", "Enter the corrected information after the target memory ID.")
+            return
+
         service = None
+        superseded = False
         try:
             service = self._chat_service()
             from app.auth.service import AuthService
             AuthService(service.session).require_case_access(user, self._case_id, write=True)
-            # Supersede the most recent active memory.
-            previous = service.session.scalar(
-                __import__("sqlalchemy").select(CaseMemory).where(
+
+            active = list(service.session.scalars(
+                select(CaseMemory).where(
                     CaseMemory.case_id == self._case_id,
                     CaseMemory.status == "active",
                 ).order_by(CaseMemory.id.desc())
+            ).all())
+
+            previous = None
+            if target_id is not None:
+                previous = next((item for item in active if item.id == target_id), None)
+                if previous is None:
+                    raise ValueError("The specified memory is not an active memory in this case.")
+            else:
+                stop = {
+                    "the", "and", "that", "this", "was", "were", "is", "are", "not",
+                    "for", "from", "with", "into", "about", "actually", "correct",
+                    "memory", "case", "note", "please",
+                }
+                tokens = {
+                    token for token in re.findall(r"[\\w@.+-]+", correction_text.casefold())
+                    if len(token) >= 3 and token not in stop
+                }
+                ranked = []
+                for candidate in active:
+                    candidate_tokens = {
+                        token for token in re.findall(r"[\\w@.+-]+", (candidate.content or "").casefold())
+                        if len(token) >= 3 and token not in stop
+                    }
+                    overlap = len(tokens & candidate_tokens)
+                    if overlap:
+                        ranked.append((overlap, candidate))
+                ranked.sort(key=lambda item: item[0], reverse=True)
+                if ranked and (len(ranked) == 1 or ranked[0][0] > ranked[1][0]):
+                    previous = ranked[0][1]
+
+            identifiers = re.findall(
+                r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}|"
+                r"\\b[0-9a-fA-F]{32,64}\\b|"
+                r"\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b|"
+                r"https?://[^\\s]+",
+                correction_text,
             )
             correction = CaseMemory(
                 case_id=self._case_id,
                 author_id=user.id,
                 memory_type="correction",
-                content=note,
-                extracted_identifiers=",".join(re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\b[0-9a-fA-F]{32,64}\b", note)),
+                content=correction_text,
+                extracted_identifiers=",".join(identifiers),
                 status="active",
                 correction_of_id=previous.id if previous is not None else None,
             )
             service.session.add(correction)
             service.session.flush()
+
             if previous is not None:
-                # Only supersede when the correction plausibly targets the same memory.
-                prev_tokens = set((previous.content or "").lower().split())
-                corr_tokens = set(note.lower().split())
-                if prev_tokens & corr_tokens:
-                    previous.status = "superseded"
-                    previous.superseded_by_id = correction.id
-                    correction.correction_of_id = previous.id
-                # Flag dependent leads for reconsideration using explicit links.
-                try:
-                    from app.analysis.case_memory_correlation import reconsider_leads_for_memory
-                    reconsider_leads_for_memory(service.session, self._case_id, previous.id)
-                except Exception:
-                    pass
+                previous.status = "superseded"
+                previous.superseded_by_id = correction.id
+                superseded = True
+                from app.analysis.case_memory_correlation import reconsider_leads_for_memory
+                reconsider_leads_for_memory(service.session, self._case_id, previous.id)
+
             created = correlate_memory(service.session, self._case_id, correction.id)
-            service.add_message(self._case_id, "user", f"Correct: {note}", mode=CASE_NOTE_MODE)
+            service.add_message(
+                self._case_id, "user", f"Correct: {correction_text}", mode=CASE_NOTE_MODE
+            )
+            service.session.commit()
         except Exception:
-            QMessageBox.warning(self, "Correction", "Could not save the correction.")
             if service is not None:
-                service.session.close()
+                service.session.rollback()
+            QMessageBox.warning(self, "Correction", "Could not save the correction. No unrelated memory was superseded.")
             return
         finally:
             if service is not None:
                 service.session.close()
-        self.input_edit.add_question(f"Correct: {note}")
+
+        display_note = f"Correct #{previous.id}: {correction_text}" if previous is not None else f"Correct: {correction_text}"
+        self.input_edit.add_question(display_note)
         self.input_edit.clear()
         self._remove_hint()
-        self._add_message(f"Correct: {note}", is_user=True)
-        self._add_message(
-            f"Correction saved. {created} candidate lead(s) created from existing evidence. "
-            "Superseded memory is retained for audit.",
-            is_user=False,
-            local_note=True,
-        )
+        self._add_message(display_note, is_user=True)
+        if superseded:
+            message = (
+                f"Correction saved against memory #{previous.id}. "
+                f"{created} candidate lead(s) were correlated. "
+                "Dependent leads were queued for reconsideration; previous memory is retained for audit."
+            )
+        else:
+            message = (
+                f"Correction saved as a new case note. {created} candidate lead(s) were correlated. "
+                "No existing memory was superseded because a unique target could not be identified. "
+                "Use 'Correct #<memory ID>: ...' to target a specific memory."
+            )
+        self._add_message(message, is_user=False, local_note=True)
         self.citation_panel.set_message("Local case memory. No evidence or AI provider was queried.")
-        self._last_exchange = None
-        self._last_exchange_saved = False
-        self.save_finding_btn.setEnabled(False)
         self._last_exchange = None
         self._last_exchange_saved = False
         self.save_finding_btn.setEnabled(False)

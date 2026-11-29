@@ -324,6 +324,11 @@ class AnalysisConfig(BaseModel):
     cloud_enabled: bool = False
     cloud_connection_id: str = ""
     cloud_model: str = ""
+    # Bounded provider concurrency and pacing. Conservative defaults: never
+    # assume unlimited API usage, and pace requests proactively.
+    cloud_max_concurrency: int = 2
+    cloud_requests_per_minute: int = 0  # 0 disables proactive pacing
+    cloud_max_retries: int = 3
 
     build_timeline: bool = True
     build_relationships: bool = True

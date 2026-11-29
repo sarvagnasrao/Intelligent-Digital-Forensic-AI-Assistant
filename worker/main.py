@@ -3062,6 +3062,12 @@ async def generate(request: GenerateRequest):
                         copy["content_text"] = sanitize_sensitive_text(copy["content_text"])
                     sanitized.append(copy)
                 request.context_artifacts = sanitized
+                # Sanitize case memory context
+                if request.case_memory_context:
+                    request.case_memory_context = [
+                        sanitize_sensitive_text(item) if isinstance(item, str) else item
+                        for item in request.case_memory_context
+                    ]
             usable = usable_case_artifacts(request.context_artifacts)
             # Explicitly supplied but unusable passages are insufficient evidence,
             # even for a caller that did not opt into the strict gate. A request

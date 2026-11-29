@@ -28,6 +28,17 @@ logger = logging.getLogger(__name__)
 _HTTP_CLIENT: httpx.Client | None = None
 
 
+async def _cloud_embed(config, key, body, timeout):
+    from app.analysis.cloud_scheduler import get_semaphore
+    async with get_semaphore():
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+            return await client.post(
+                f"{config.ollama.cloud_base_url.rstrip('/')}/embeddings",
+                headers={"Authorization": f"Bearer {key}"},
+                json=body,
+            )
+
+
 def _http_client() -> httpx.Client:
     global _HTTP_CLIENT
     if _HTTP_CLIENT is None:
@@ -195,20 +206,18 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
                 body = {"model": model, "input": chunk}
                 if model.startswith("text-embedding-3"):
                     body["dimensions"] = expected_dimensions
-                from app.analysis.cloud_scheduler import get_semaphore
                 import asyncio
-                async def _do():
-                    async with get_semaphore():
-                        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
-                            return await client.post(
-                                f"{config.ollama.cloud_base_url.rstrip('/')}/embeddings",
-                                headers={"Authorization": f"Bearer {key}"},
-                                json=body,
-                            )
                 try:
-                    loop = asyncio.new_event_loop()
-                    response = loop.run_until_complete(_do())
-                    loop.close()
+                    loop = asyncio.get_event_loop()
+                    if loop.is_running():
+                        import concurrent.futures
+                        with concurrent.futures.ThreadPoolExecutor() as pool:
+                            future = pool.submit(asyncio.run, _cloud_embed(config, key, body, timeout))
+                            response = future.result(timeout=timeout + 10)
+                    else:
+                        response = loop.run_until_complete(_cloud_embed(config, key, body, timeout))
+                except RuntimeError:
+                    response = asyncio.run(_cloud_embed(config, key, body, timeout))
                 except Exception as exc:
                     raise EmbeddingError(f"Cloud embedding request failed: {exc}") from exc
             else:

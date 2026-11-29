@@ -33,3 +33,10 @@ uvicorn>=0.29.0
 python-multipart>=0.0.6
 pytsk3>=4.13.0
 libewf-python>=20240506
+
+# --- optional extraction ---
+# Pillow>=10.0.0
+# pytesseract>=0.3.10
+# mutagen>=1.47.0
+# python-registry>=1.0.0
+# python-evtx>=0.7.4

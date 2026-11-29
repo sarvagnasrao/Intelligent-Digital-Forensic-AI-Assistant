@@ -42,13 +42,3 @@ config.yaml
 *.db-shm
 *.sqlite
 *.sqlite3
-
-# Example forensic evidence and case data
-/forensic_case_kit/
-/eval_kit/
-/cases/
-/data/
-*.db
-*.db-wal
-*.db-shm
-

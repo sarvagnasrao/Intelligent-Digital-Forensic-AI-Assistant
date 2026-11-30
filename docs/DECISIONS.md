@@ -124,3 +124,24 @@ This file records scope, architecture and workflow decisions. Do not rewrite ear
   pull requests; pushing this branch alone would not trigger tests, but
   publication still awaits owner approval of a clean branch.
 - **testing_authorized:** false.
+
+
+## D-2026-11-30-009 — Purpose-scoped cloud consent and single provider lease
+Purpose-specific authorization is required for cloud chat, evidence analysis,
+embeddings and investigation planning. Multiple exact destinations may coexist
+per case; revoking one destination or purpose never revokes another. Legacy
+case-level consent remains a compatibility fallback for chat/evidence only.
+Every outbound provider request holds exactly one authoritative cross-process
+lease; desktop-side components use only local pacing/semaphores. Cancelling a
+local provider task stops local transmission but is never reported as confirmed
+remote termination. Canonical mapping: P01-03 (consent/secrets), P05-02 (AI
+workflow), P09-02 (cloud resource governance). No new canonical task ID was
+created because the work closes existing requirements.
+
+## D-2026-11-30-010 — Relationship support source lifecycle
+RelationshipSupport rows are active normalized provenance, not permanent
+historical records. Source references use ON DELETE CASCADE so a deleted
+artifact or evidence row cannot leave a neither-source row that violates the
+migration 024 CHECK. Investigator decisions, details and audit/custody history
+remain on EntityRelationship and in the audit trail. Migration 026 rebuilds
+the table without rewriting published migrations 022-024.

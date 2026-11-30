@@ -308,10 +308,10 @@ class RelationshipSupport(Base):
         Integer, ForeignKey("entity_relationships.id", ondelete="CASCADE"), nullable=False, index=True
     )
     artifact_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("artifacts.id", ondelete="SET NULL"), nullable=True, index=True
+        Integer, ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=True, index=True
     )
     evidence_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("evidence.id", ondelete="SET NULL"), nullable=True, index=True
+        Integer, ForeignKey("evidence.id", ondelete="CASCADE"), nullable=True, index=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -354,10 +354,12 @@ class CloudAnalysisCache(Base):
 class CloudSlotReservation(Base):
     """Cross-process provider request-slot reservation.
 
-    Both the desktop and the worker reserve slots in the shared application
-    SQLite database so their combined in-flight requests never exceed the
-    configured provider budget. Reservations expire automatically after a
-    crash via ``expires_at``.
+    Every outbound provider request holds exactly one reservation in this
+    shared table. The worker owns the authoritative lease for evidence, chat
+    and planning; direct embedding requests hold their own single lease.
+    Desktop dispatch uses only a process-local semaphore and pacing, so one
+    request can never consume two cross-process slots. Reservations expire
+    automatically after a crash via ``expires_at``.
     """
 
     __tablename__ = "cloud_slot_reservations"
@@ -434,4 +436,44 @@ class WatchlistMatch(Base):
         Index("ix_watchlist_match_case", "case_id"),
         Index("ix_watchlist_match_watchlist", "watchlist_id"),
         Index("ix_watchlist_match_key", "match_key"),
+    )
+
+
+class CloudDestinationConsent(Base):
+    """Purpose-scoped, destination-scoped consent for one cloud disclosure path.
+
+    Multiple rows may coexist for one case: authorizing embeddings must not
+    revoke an existing chat or evidence-analysis authorization. A revoked row
+    is retained as history with ``revoked_at`` set.
+    """
+
+    __tablename__ = "cloud_destination_consents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    case_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("cases.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    authorized_by_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False)  # chat|evidence|embeddings|planning
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    connection_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    endpoint: Mapped[str] = mapped_column(String(512), nullable=False)
+    model: Mapped[str] = mapped_column(String(512), nullable=False)
+    scope_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    consent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    __table_args__ = (
+        # No uniqueness across revoked history: re-granting a destination must
+        # preserve the earlier consent/revocation as audit history. The service
+        # deduplicates only active rows.
+        Index("ix_cloud_consent_case_purpose", "case_id", "purpose"),
+        Index("ix_cloud_consent_scope", "scope_hash"),
     )

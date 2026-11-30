@@ -42,9 +42,14 @@ from app.ai.case_memory import (
     case_memory_request,
     note_identifiers,
 )
+from app.analysis.cloud_consent import authorize
 from app.auth.models import UserRole
 from app.config import cloud_api_key, connection_api_key, get_config, loopback_url
 from app.ui import qt_threads
+from app.ui.pages.settings_page import (
+    LEGACY_CLOUD_CONNECTION_ID,
+    consent_destination_from_config,
+)
 from app.ui.base import CaseContext, ResponsivePage
 from app.ui.layouts import DETAIL_PANE_MAX_WIDTH, configure_detail_pane, configure_detail_splitter
 from app.ui.markdown import MarkdownView, looks_like_markdown
@@ -680,6 +685,7 @@ class StatusCheckWorker(QObject):
             with httpx.Client(timeout=5.0) as client:
                 payload.update(self._service_status(config, client))
                 payload["Index"] = self._index_status(config, client)
+            payload["Consent"] = self._consent_state(config)
         except Exception as exc:  # never leave the strip stuck on "checking"
             payload.setdefault("Worker", {
                 "state": "error",
@@ -907,6 +913,36 @@ class StatusCheckWorker(QObject):
 
         return status
 
+    def _consent_state(self, config) -> dict:
+        """Check exact consent for each cloud disclosure path on this case."""
+        from app.db.session import get_session_factory
+
+        result: dict[str, dict] = {}
+        session = get_session_factory()()
+        try:
+            for purpose in ("chat", "planning", "embeddings"):
+                destination = consent_destination_from_config(config, purpose)
+                configured = bool(
+                    destination
+                    and all(
+                        str(destination.get(key, "")).strip()
+                        for key in ("provider", "connection_id", "endpoint", "model")
+                    )
+                )
+                authorized = False
+                if configured and self.case_id:
+                    try:
+                        authorized = authorize(session, self.case_id, purpose, **destination)
+                    except Exception:
+                        authorized = False
+                result[purpose] = {
+                    "cloud": configured,
+                    "authorized": authorized,
+                }
+        finally:
+            session.close()
+        return result
+
     def _index_status(self, config, client: httpx.Client) -> dict:
         total = 0
         eligible = 0
@@ -1036,6 +1072,7 @@ class AskWorker(QObject):
         case_memory_context: list[str] | None = None,
         expand_graph: bool = False,
         cloud_consent: bool = False,
+        planning_consent: bool = False,
         provider: str | None = None,
         model: str | None = None,
         connection_id: str | None = None,
@@ -1057,6 +1094,7 @@ class AskWorker(QObject):
         )
         self.expand_graph = expand_graph
         self.cloud_consent = cloud_consent
+        self.planning_consent = planning_consent
         config = get_config()
         self.provider = provider or config.ollama.provider
         self.model = model or (config.ollama.cloud_model if self.provider == "openai" else config.ollama.model)
@@ -1104,16 +1142,32 @@ class AskWorker(QObject):
                 try:
                     retrieval_started = time.perf_counter()
                     try:
-                        from app.ai.investigation_agent import InvestigationAgent, worker_tool_planner
+                        from app.ai.investigation_agent import (
+                            InvestigationAgent, PlanningConsentError, worker_tool_planner,
+                        )
                         agent = InvestigationAgent(session, self.case_id)
                         planner = None
                         if getattr(config.analysis, "agent_model_planning", False):
-                            planner = worker_tool_planner(
-                                case_id=self.case_id,
-                                provider=getattr(self, "provider", "ollama"),
-                                model=getattr(self, "model", "") or "",
-                                connection_id=getattr(self, "connection_id", None),
-                            )
+                            if self.provider == "openai" and not self.planning_consent:
+                                # Truthful unavailable state: no model-directed
+                                # planning is sent without exact consent, and no
+                                # other destination is substituted.
+                                self.retrieval_status = "planning_consent_required"
+                                self.case_memory_context = list(
+                                    self.case_memory_context or []
+                                ) + [
+                                    "Model-directed planning unavailable: this case has "
+                                    "no active exact consent for planning at the selected "
+                                    "cloud destination. Deterministic retrieval only."
+                                ]
+                            else:
+                                planner = worker_tool_planner(
+                                    session=session,
+                                    case_id=self.case_id,
+                                    provider=getattr(self, "provider", "ollama"),
+                                    model=getattr(self, "model", "") or "",
+                                    connection_id=getattr(self, "connection_id", None),
+                                )
                         raw_items = agent.collect_with_plan(
                             self.retrieval_question,
                             planner=planner,
@@ -1142,6 +1196,14 @@ class AskWorker(QObject):
                             )
                             for item in raw_items
                             if item.get("_artifact") is not None
+                        ]
+                    except PlanningConsentError as exc:
+                        # A consent denial is never converted into local
+                        # retrieval: that would be a silent destination fallback.
+                        retrieved = []
+                        self.retrieval_status = "planning_consent_required"
+                        self.case_memory_context = list(self.case_memory_context or []) + [
+                            f"Model-directed planning unavailable: {exc}. Deterministic retrieval only."
                         ]
                     except Exception:
                         retrieved = self._retrieve(session)
@@ -1783,6 +1845,20 @@ class AIAnalysisPage(ResponsivePage):
             return None
         return user
 
+    def _exact_cloud_consent(self, purpose: str, destination: dict | None) -> bool:
+        """True only for an active, exact consent row on the open case."""
+        if not destination or not self._case_id:
+            return False
+        from app.db.session import get_session_factory
+
+        session = get_session_factory()()
+        try:
+            return authorize(session, self._case_id, purpose, **destination)
+        except Exception:
+            return False
+        finally:
+            session.close()
+
     def _load_cloud_consent(self) -> None:
         """Load the persisted, case-specific cloud data consent state."""
         from app.auth.models import Case
@@ -1791,8 +1867,15 @@ class AIAnalysisPage(ResponsivePage):
         session = get_session_factory()()
         try:
             case = session.get(Case, self._case_id) if self._case_id else None
-            enabled = bool(case and case.cloud_ai_consent_at)
-            self._set_cloud_consent_checked(enabled)
+            legacy = bool(case and case.cloud_ai_consent_at)
+            exact = False
+            destination = consent_destination_from_config(get_config(), "chat")
+            if destination and self._case_id:
+                try:
+                    exact = authorize(session, self._case_id, "chat", **destination)
+                except Exception:
+                    exact = False
+            self._set_cloud_consent_checked(legacy or exact)
         except Exception as exc:
             self._set_cloud_consent_checked(False)
             self.status_hint.setText(f"Cloud consent state could not be loaded: {exc}")
@@ -1846,9 +1929,18 @@ class AIAnalysisPage(ResponsivePage):
 
         session = get_session_factory()()
         try:
+            from app.analysis.cloud_consent import (
+                destination_scope,
+                grant_consent,
+                revoke_consent,
+            )
+            from app.auth.service import AuthService
+
             case = session.get(Case, self._case_id)
             if case is None:
                 raise ValueError("The open case no longer exists.")
+            if not AuthService(session).user_can_write_case(user, self._case_id):
+                raise PermissionError("Write access to the open case is required.")
             if enabled:
                 case.cloud_ai_consent_at = datetime.now(timezone.utc)
                 case.cloud_ai_consent_by_id = int(user.id)
@@ -1856,6 +1948,25 @@ class AIAnalysisPage(ResponsivePage):
                 case.cloud_ai_consent_at = None
                 case.cloud_ai_consent_by_id = None
                 case.cloud_evidence_scope = None
+            # Keep the legacy case flag and the purpose-scoped row in step for
+            # the exact destination this page actually uses.
+            destination = consent_destination_from_config(get_config(), "chat")
+            if destination and all(
+                str(destination[key]).strip()
+                for key in ("provider", "connection_id", "endpoint", "model")
+            ):
+                if enabled:
+                    grant_consent(
+                        session, user, self._case_id, purpose="chat", **destination
+                    )
+                else:
+                    revoke_consent(
+                        session,
+                        self._case_id,
+                        "chat",
+                        destination_scope("chat", **destination),
+                        user,
+                    )
             session.commit()
         except Exception as exc:
             session.rollback()
@@ -2273,6 +2384,14 @@ class AIAnalysisPage(ResponsivePage):
                 entry.get("tooltip", ""),
             )
         embedding = payload.get("Embedding") or {}
+        consent = payload.get("Consent") or {}
+        embedding_consent = consent.get("embeddings") or {}
+        if embedding_consent.get("cloud") and not embedding_consent.get("authorized"):
+            self.status_strip.set_status(
+                "Embedding", "error", "consent required",
+                "No active, exact consent for cloud embeddings in Settings → Security → "
+                "Cloud disclosure authorizations. Keyword retrieval only.",
+            )
         self.status_strip.download_embedding_btn.setVisible(
             embedding.get("state") == "error" and embedding.get("pull_available") is True
         )
@@ -2290,6 +2409,25 @@ class AIAnalysisPage(ResponsivePage):
             return (
                 "The forensic worker is unreachable, so answers cannot be generated. "
                 "Start it, then press Refresh."
+            )
+
+        consent = payload.get("Consent") or {}
+        gaps = []
+        for purpose, label in (
+            ("chat", "case chat"),
+            ("planning", "investigation planning"),
+            ("embeddings", "cloud embeddings"),
+        ):
+            entry = consent.get(purpose) or {}
+            if entry.get("cloud") and not entry.get("authorized"):
+                gaps.append(label)
+        if gaps:
+            return (
+                "Unavailable: this case has no active, exact consent for "
+                + ", ".join(gaps)
+                + ". Grant it in Settings → Security → Cloud disclosure authorizations "
+                  "for the exact destination. IDFA will not substitute another provider, "
+                  "model or the local model."
             )
         config = get_config()
         selected = next((connection for connection in config.ollama.chat_connections or []
@@ -2508,6 +2646,40 @@ class AIAnalysisPage(ResponsivePage):
             )
             return
 
+        chat_destination: dict | None = None
+        planning_consent = False
+        if provider == "openai":
+            chat_destination = {
+                "provider": "openai",
+                "connection_id": saved_connection or LEGACY_CLOUD_CONNECTION_ID,
+                "endpoint": (
+                    connection.base_url if connection else config.cloud_base_url
+                ).strip().rstrip("/"),
+                "model": selection[1],
+            }
+            if not self._exact_cloud_consent("chat", chat_destination):
+                QMessageBox.warning(
+                    self, "Cloud chat unavailable",
+                    "This case has no active consent for case chat at the exact selected "
+                    f"destination ({chat_destination['provider']} · "
+                    f"{chat_destination['connection_id']} · "
+                    f"{chat_destination['endpoint']} · {chat_destination['model']}).\n\n"
+                    "Grant it in Settings → Security → Cloud disclosure authorizations. "
+                    "IDFA will not silently use another provider, model or the local model.",
+                )
+                return
+        if getattr(get_config().analysis, "agent_model_planning", False):
+            planning_consent = (
+                True
+                if provider != "openai"
+                else self._exact_cloud_consent("planning", chat_destination)
+            )
+            if not planning_consent:
+                self.status_hint.setText(
+                    "Investigation planning unavailable: no active exact consent for "
+                    "planning at this cloud destination. Deterministic retrieval only."
+                )
+
         self.input_edit.add_question(question)
         self.input_edit.clear()
         self._remove_hint()
@@ -2573,6 +2745,7 @@ class AIAnalysisPage(ResponsivePage):
             case_memory_context=memory_context,
             expand_graph=self.graph_expansion_check.isChecked(),
             cloud_consent=self.cloud_consent_action.isChecked(),
+            planning_consent=planning_consent,
             provider=provider,
             model=selection[1],
             connection_id=saved_connection,

@@ -13,6 +13,7 @@ import httpx
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QButtonGroup,
     QCheckBox,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -42,6 +44,12 @@ from PySide6.QtWidgets import (
 )
 
 from app.analysis.cloud_client import CloudAnalysisError, snapshot_cloud_selection
+from app.analysis.cloud_consent import (
+    destination_scope,
+    grant_consent,
+    list_consents,
+    revoke_consent,
+)
 from app.config import (
     AIConnectionConfig,
     AIModelConfig,
@@ -114,6 +122,79 @@ CLOUD_PRESETS = {
         "models": [],
     },
 }
+
+# Purpose-scoped disclosure is a separate workflow from the connection editor.
+# Each row is an explicit authorization for one purpose at one exact destination.
+CONSENT_PURPOSES = (
+    ("chat", "Case chat (prompts and evidence excerpts)"),
+    ("evidence", "Background evidence analysis"),
+    ("embeddings", "Cloud embeddings (case text indexing)"),
+    ("planning", "Investigation planning (tool selection)"),
+)
+CONSENT_PURPOSE_LABELS = dict(CONSENT_PURPOSES)
+
+# Legacy cloud chat has no named connection; use a stable identity so the
+# Settings grant and the AI Analysis check compute the same destination scope.
+LEGACY_CLOUD_CONNECTION_ID = "cloud"
+
+
+def consent_destination_from_config(config, purpose: str) -> dict | None:
+    """Resolve the exact destination IDFA currently uses for ``purpose``.
+
+    The same resolver is imported by AI Analysis so a grant made here matches
+    the destination checked at send time. No credential is read or returned.
+    """
+    ollama = config.ollama
+    if purpose == "evidence":
+        try:
+            selection = snapshot_cloud_selection(config)
+        except CloudAnalysisError:
+            return None
+        if selection is None:
+            return None
+        return {
+            "provider": "openai",
+            "connection_id": selection["connection_id"],
+            "endpoint": selection["endpoint"],
+            "model": selection["model"],
+        }
+    if purpose in ("chat", "planning"):
+        saved = getattr(ollama, "case_chat_connection_id", None)
+        connection = next(
+            (item for item in ollama.chat_connections or [] if item.id == saved), None
+        )
+        if connection is not None:
+            if connection.provider != "openai":
+                return None  # a local connection has no cloud disclosure
+            model = (getattr(ollama, "case_chat_model", "") or "").strip()
+            if not model:
+                model = next(
+                    (item.id for item in connection.models if item.enabled), ""
+                )
+            return {
+                "provider": "openai",
+                "connection_id": connection.id,
+                "endpoint": connection.base_url.strip().rstrip("/"),
+                "model": model,
+            }
+        if saved or getattr(ollama, "provider", "ollama") != "openai":
+            return None  # missing selection or local-only chat
+        return {
+            "provider": "openai",
+            "connection_id": LEGACY_CLOUD_CONNECTION_ID,
+            "endpoint": ollama.cloud_base_url.strip().rstrip("/"),
+            "model": (getattr(ollama, "case_chat_model", "") or ollama.cloud_model).strip(),
+        }
+    if purpose == "embeddings":
+        if getattr(config.embeddings, "provider", "ollama") != "openai":
+            return None
+        return {
+            "provider": "openai",
+            "connection_id": LEGACY_CLOUD_CONNECTION_ID,
+            "endpoint": ollama.cloud_base_url.strip().rstrip("/"),
+            "model": (config.embeddings.model_id or "").strip(),
+        }
+    return None
 
 
 class _TaskWorker(QThread):
@@ -273,6 +354,7 @@ class SettingsPage(ResponsivePage):
         self._connection_index = -1
         self._discovery_generation = 0
         self._discovery_worker = None
+        self._case_context = None
         super().__init__(parent=parent)
         # Quitting the application must not leave a poll or a connection test
         # running: the page's slots would disappear before the thread ends.
@@ -1741,7 +1823,390 @@ class SettingsPage(ResponsivePage):
         privacy.setWordWrap(True)
         grid.addWidget(privacy, 3, 0, 1, 2)
 
+        # Purpose-scoped cloud disclosure is an explicit, case-scoped workflow,
+        # not a global toggle. Every purpose needs its own consent for its exact
+        # destination; revoked rows stay visible as history.
+        consent, consent_grid = self._add_card(
+            layout,
+            "Cloud disclosure authorizations",
+            "Consent is recorded for one case, one purpose and one exact destination "
+            "(provider, connection, endpoint and model). Granting or revoking one row "
+            "never changes another. Open a case to manage its authorizations.",
+        )
+
+        self.consent_case_label = QLabel("No case is open.")
+        self.consent_case_label.setProperty("sectionHint", True)
+        self.consent_case_label.setWordWrap(True)
+        consent_grid.addWidget(self.consent_case_label, consent_grid.rowCount(), 0, 1, 2)
+
+        self.consent_purpose_combo = QComboBox()
+        for purpose, label in CONSENT_PURPOSES:
+            self.consent_purpose_combo.addItem(label, purpose)
+        self.consent_purpose_combo.currentIndexChanged.connect(
+            self._on_consent_purpose_changed
+        )
+        self._add_field(consent_grid, 0, 0, "Purpose", self.consent_purpose_combo)
+
+        self.consent_provider_edit = QLineEdit()
+        self.consent_provider_edit.setPlaceholderText("openai")
+        self._add_field(consent_grid, 0, 0, "Provider", self.consent_provider_edit)
+
+        self.consent_connection_edit = QLineEdit()
+        self.consent_connection_edit.setPlaceholderText("Saved connection ID")
+        self._add_field(consent_grid, 0, 0, "Connection ID", self.consent_connection_edit)
+
+        self.consent_endpoint_edit = QLineEdit()
+        self.consent_endpoint_edit.setPlaceholderText("https://provider.example/v1")
+        self._add_field(consent_grid, 0, 0, "Endpoint", self.consent_endpoint_edit)
+
+        self.consent_model_edit = QLineEdit()
+        self.consent_model_edit.setPlaceholderText("Exact model ID")
+        self._add_field(consent_grid, 0, 0, "Model", self.consent_model_edit)
+
+        actions = QWidget()
+        actions_layout = QHBoxLayout(actions)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.setSpacing(Spacing.SM)
+        self.consent_fill_btn = QPushButton("Fill from current Settings")
+        self.consent_fill_btn.setToolTip(
+            "Copy the destination IDFA currently uses for the selected purpose. "
+            "Review every field before granting consent."
+        )
+        self.consent_fill_btn.clicked.connect(self._fill_consent_from_settings)
+        self.consent_grant_btn = QPushButton("Grant consent")
+        self.consent_grant_btn.setProperty("primary", True)
+        self.consent_grant_btn.clicked.connect(self._on_grant_consent)
+        actions_layout.addWidget(self.consent_fill_btn)
+        actions_layout.addWidget(self.consent_grant_btn)
+        actions_layout.addStretch(1)
+        consent_grid.addWidget(actions, consent_grid.rowCount(), 0, 1, 2)
+
+        self.consent_feedback = _FeedbackLabel()
+        self.consent_feedback.setWordWrap(True)
+        consent_grid.addWidget(self.consent_feedback, consent_grid.rowCount(), 0, 1, 2)
+
+        self.consent_tree = QTreeWidget()
+        self.consent_tree.setObjectName("CloudConsentTable")
+        self.consent_tree.setColumnCount(6)
+        self.consent_tree.setHeaderLabels([
+            "Purpose", "Provider", "Connection", "Endpoint / Model",
+            "Authorized (UTC) · Actor", "State / revocation",
+        ])
+        self.consent_tree.setRootIsDecorated(False)
+        self.consent_tree.setAlternatingRowColors(True)
+        self.consent_tree.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self.consent_tree.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.consent_tree.setMinimumHeight(160)
+        self.consent_tree.currentItemChanged.connect(self._on_consent_selection)
+        consent_grid.addWidget(self.consent_tree, consent_grid.rowCount(), 0, 1, 2)
+        self.consent_tree.header().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.consent_tree.header().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.consent_tree.header().setSectionResizeMode(
+            3, QHeaderView.ResizeMode.Stretch
+        )
+
+        consent_actions = QWidget()
+        consent_actions_layout = QHBoxLayout(consent_actions)
+        consent_actions_layout.setContentsMargins(0, 0, 0, 0)
+        consent_actions_layout.setSpacing(Spacing.SM)
+        self.consent_revoke_btn = QPushButton("Revoke selected authorization")
+        self.consent_revoke_btn.setEnabled(False)
+        self.consent_revoke_btn.clicked.connect(self._on_revoke_consent)
+        self.consent_refresh_btn = QPushButton("Refresh")
+        self.consent_refresh_btn.clicked.connect(self._refresh_consents)
+        consent_actions_layout.addWidget(self.consent_revoke_btn)
+        consent_actions_layout.addWidget(self.consent_refresh_btn)
+        consent_actions_layout.addStretch(1)
+        consent_grid.addWidget(consent_actions, consent_grid.rowCount(), 0, 1, 2)
+
         layout.addStretch(1)
+
+    # ------------------------------------------------------- cloud consent UI
+    @staticmethod
+    def _consent_timestamp(value) -> str:
+        if value is None:
+            return "—"
+        try:
+            return value.strftime("%Y-%m-%d %H:%M UTC")
+        except Exception:
+            return str(value)
+
+    @staticmethod
+    def _consent_actor_name(session, user_id) -> str:
+        if not user_id:
+            return "unknown"
+        try:
+            from app.auth.models import User
+
+            actor = session.get(User, user_id)
+            if actor is None:
+                return f"user #{user_id} (removed)"
+            return actor.full_name or actor.username or f"user #{user_id}"
+        except Exception:
+            return f"user #{user_id}"
+
+    def _active_case_context(self):
+        """Return the case currently open in the case shell, if any."""
+        if self._case_context is not None and getattr(self._case_context, "case_id", 0):
+            return self._case_context
+        window = self.window()
+        nav = getattr(window, "nav_controller", None)
+        shell = getattr(nav, "case_shell", None)
+        context = getattr(shell, "_case_context", None)
+        if context is not None and getattr(context, "case_id", 0):
+            return context
+        return None
+
+    def _consent_user(self):
+        """Use the existing signed-in-user accessor, without owning auth state."""
+        window = self.window()
+        nav = getattr(window, "nav_controller", None) or getattr(window, "nav", None)
+        getter = getattr(nav, "get_current_user", None)
+        return getter() if callable(getter) else None
+
+    @staticmethod
+    def _consent_can_write(session, user, case_id: int) -> bool:
+        from app.auth.models import UserRole
+        from app.auth.service import AuthService
+
+        try:
+            if (
+                user is None
+                or user.role == UserRole.READ_ONLY
+                or not getattr(user, "is_active", False)
+            ):
+                return False
+            return AuthService(session).user_can_write_case(user, case_id)
+        except Exception:
+            return False
+
+    def _on_consent_purpose_changed(self, _index: int = -1) -> None:
+        if hasattr(self, "consent_feedback"):
+            self.consent_feedback.clear()
+
+    def _fill_consent_from_settings(self) -> None:
+        purpose = self.consent_purpose_combo.currentData()
+        destination = consent_destination_from_config(get_config(), purpose)
+        if not destination or not all(
+            str(destination.get(key, "")).strip()
+            for key in ("provider", "connection_id", "endpoint", "model")
+        ):
+            self.consent_feedback.setText(
+                "No exact destination is configured for this purpose in Settings. "
+                "Enter the provider, connection ID, endpoint and model manually."
+            )
+            return
+        self.consent_provider_edit.setText(destination["provider"])
+        self.consent_connection_edit.setText(destination["connection_id"])
+        self.consent_endpoint_edit.setText(destination["endpoint"])
+        self.consent_model_edit.setText(destination["model"])
+        self.consent_feedback.setText(
+            "Destination copied from current Settings. Review every field before granting consent."
+        )
+
+    def _consent_form_destination(self) -> dict | None:
+        destination = {
+            "provider": self.consent_provider_edit.text().strip(),
+            "connection_id": self.consent_connection_edit.text().strip(),
+            "endpoint": self.consent_endpoint_edit.text().strip().rstrip("/"),
+            "model": self.consent_model_edit.text().strip(),
+        }
+        if not all(destination.values()):
+            return None
+        return destination
+
+    def _on_grant_consent(self) -> None:
+        from app.db.session import get_session_factory
+
+        case = self._active_case_context()
+        case_id = getattr(case, "case_id", 0)
+        if not case_id:
+            QMessageBox.warning(
+                self, "No active case", "Open a case before recording cloud consent."
+            )
+            return
+        user = self._consent_user()
+        purpose = self.consent_purpose_combo.currentData()
+        destination = self._consent_form_destination()
+        if destination is None:
+            self.consent_feedback.setText(
+                "Provider, connection ID, endpoint and model are all required."
+            )
+            return
+
+        session = get_session_factory()()
+        try:
+            if not self._consent_can_write(session, user, case_id):
+                raise PermissionError(
+                    "An active investigator with write access to this case is required."
+                )
+            scope = destination_scope(purpose, **destination)
+            already = next(
+                (
+                    row for row in list_consents(session, case_id, purpose)
+                    if row.scope_hash == scope and row.revoked_at is None
+                ),
+                None,
+            )
+            if already is not None:
+                self.consent_feedback.setText(
+                    "This exact destination already has active consent for that purpose; "
+                    "nothing was changed."
+                )
+                return
+            answer = QMessageBox.question(
+                self,
+                "Grant purpose-scoped cloud consent?",
+                f"Case: {getattr(case, 'case_id_str', str(case_id))}\n"
+                f"Purpose: {CONSENT_PURPOSE_LABELS.get(purpose, purpose)}\n"
+                f"Provider: {destination['provider']}\n"
+                f"Connection: {destination['connection_id']}\n"
+                f"Endpoint: {destination['endpoint']}\n"
+                f"Model: {destination['model']}\n\n"
+                "IDFA will allow this exact destination for this purpose only. "
+                "Other purposes and destinations are unaffected. Record consent?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            grant_consent(
+                session, user, case_id, purpose=purpose, **destination
+            )
+            session.commit()
+        except Exception as exc:  # surfaced to the investigator, never swallowed
+            session.rollback()
+            QMessageBox.warning(self, "Consent not recorded", str(exc))
+            return
+        finally:
+            session.close()
+        self.consent_feedback.setText("Consent recorded for this purpose and destination.")
+        self._refresh_consents()
+
+    def _on_consent_selection(self, current, _previous) -> None:
+        active = bool(current is not None and current.data(0, Qt.ItemDataRole.UserRole + 3))
+        self.consent_revoke_btn.setEnabled(active)
+
+    def _on_revoke_consent(self) -> None:
+        from app.db.session import get_session_factory
+
+        item = self.consent_tree.currentItem()
+        if item is None:
+            return
+        purpose = item.data(0, Qt.ItemDataRole.UserRole)
+        scope_hash = item.data(0, Qt.ItemDataRole.UserRole + 1)
+        if not purpose or not scope_hash or not item.data(0, Qt.ItemDataRole.UserRole + 3):
+            QMessageBox.information(
+                self, "Already revoked", "Choose an active authorization to revoke."
+            )
+            return
+        case = self._active_case_context()
+        case_id = getattr(case, "case_id", 0)
+        if not case_id:
+            return
+        user = self._consent_user()
+        destination = (
+            f"Purpose: {CONSENT_PURPOSE_LABELS.get(purpose, purpose)}\n"
+            f"Provider: {item.text(1)}\nConnection: {item.text(2)}\n"
+            f"Destination: {item.text(3)}"
+        )
+        answer = QMessageBox.question(
+            self,
+            "Revoke this authorization?",
+            f"Stop allowing this exact purpose and destination for "
+            f"{getattr(case, 'case_id_str', str(case_id))}?\n\n{destination}\n\n"
+            "Only this destination is revoked. Other purposes and destinations "
+            "keep their authorizations, and this row stays visible as history.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        session = get_session_factory()()
+        try:
+            if not self._consent_can_write(session, user, case_id):
+                raise PermissionError(
+                    "An active investigator with write access to this case is required."
+                )
+            changed = revoke_consent(session, case_id, purpose, scope_hash, user)
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            QMessageBox.warning(self, "Consent not revoked", str(exc))
+            return
+        finally:
+            session.close()
+        self.consent_feedback.setText(
+            "Authorization revoked." if changed else "No active authorization matched this row."
+        )
+        self._refresh_consents()
+
+    def _refresh_consents(self) -> None:
+        """Show every authorization for the active case, active or revoked."""
+        if not hasattr(self, "consent_tree"):
+            return
+        from app.db.session import get_session_factory
+
+        self.consent_tree.clear()
+        self.consent_revoke_btn.setEnabled(False)
+        case = self._active_case_context()
+        if case is None or not getattr(case, "case_id", 0):
+            self.consent_case_label.setText(
+                "No case is open. Open a case to manage its cloud disclosure authorizations."
+            )
+            self.consent_grant_btn.setEnabled(False)
+            self.consent_fill_btn.setEnabled(False)
+            self.consent_feedback.clear()
+            return
+        case_id = case.case_id
+        self.consent_case_label.setText(
+            f"Active case: {getattr(case, 'case_id_str', f'CASE-{case_id:04d}')}"
+            + (f" — {case.title}" if getattr(case, "title", "") else "")
+        )
+        session = get_session_factory()()
+        try:
+            can_write = self._consent_can_write(session, self._consent_user(), case_id)
+            self.consent_grant_btn.setEnabled(can_write)
+            self.consent_fill_btn.setEnabled(can_write)
+            rows = list_consents(session, case_id)
+            for row in rows:
+                actor = self._consent_actor_name(session, row.authorized_by_id)
+                if row.revoked_at is not None:
+                    revoker = self._consent_actor_name(session, row.revoked_by_id)
+                    state = f"Revoked {self._consent_timestamp(row.revoked_at)} · {revoker}"
+                    active = False
+                else:
+                    state = "Active"
+                    active = True
+                item = QTreeWidgetItem([
+                    CONSENT_PURPOSE_LABELS.get(row.purpose, row.purpose),
+                    row.provider,
+                    row.connection_id,
+                    f"{row.endpoint}\n{row.model}",
+                    f"{self._consent_timestamp(row.consent_at)} · {actor}",
+                    state,
+                ])
+                item.setData(0, Qt.ItemDataRole.UserRole, row.purpose)
+                item.setData(0, Qt.ItemDataRole.UserRole + 1, row.scope_hash)
+                item.setData(0, Qt.ItemDataRole.UserRole + 2, row.id)
+                item.setData(0, Qt.ItemDataRole.UserRole + 3, active)
+                item.setToolTip(3, f"Endpoint: {row.endpoint}\nModel: {row.model}")
+                self.consent_tree.addTopLevelItem(item)
+            self.consent_feedback.setText(
+                "" if rows else "No cloud disclosure authorizations are recorded for this case."
+            )
+        except Exception as exc:
+            self.consent_feedback.setText(f"Could not load authorizations: {exc}")
+        finally:
+            session.close()
 
     # ---------------------------------------------------------------- footer
     def _build_footer(self) -> QFrame:
@@ -1819,6 +2284,7 @@ class SettingsPage(ResponsivePage):
         super().showEvent(event)
         self._fit_column()
         self._refresh_paths()
+        self._refresh_consents()
         self._update_services_timer()
 
     def hideEvent(self, event):
@@ -2326,4 +2792,11 @@ class SettingsPage(ResponsivePage):
                 )
 
     def set_case_context(self, context):
-        pass  # Settings are global, not case-specific
+        """Settings are global, but disclosure consent is case-scoped.
+
+        Keep the case context so the consent table follows the open case when
+        the controller propagates it; otherwise ``_active_case_context`` reads
+        the case shell directly whenever this pane is shown.
+        """
+        self._case_context = context
+        self._refresh_consents()

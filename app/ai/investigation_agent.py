@@ -10,7 +10,14 @@ tools for the question (model-directed planning). When no planner is supplied,
 or the planner fails/returns an invalid plan, a deterministic bounded fallback
 plan is used so investigation is still possible without a model round-trip.
 The model never receives SQL/shell/filesystem capabilities: it may only name
-one of the registered read-only tools with validated arguments.
+one of the registered read-only tools with validated arguments. Tool arguments
+must match an exact schema (no extra keys, bounded lists/strings/values).
+
+A worker-backed planner (``worker_tool_planner``) verifies an active, exact
+purpose="planning" consent through the caller-supplied case context *before*
+any HTTP request. A denial raises ``PlanningConsentError``; it is never turned
+into a local fallback or redirected to another destination. Local planning
+without a planner is unchanged.
 
 Exact capability: one tool-selection plan plus at most two bounded
 model-directed follow-up rounds (``max_requests - 1``, capped at 2). After each
@@ -25,6 +32,8 @@ enforced by ``AgentBounds``, including on the deterministic fallback path.
 """
 from __future__ import annotations
 
+import hashlib
+import inspect
 import json
 import re
 import time
@@ -32,6 +41,15 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from app.config import get_config
+
+
+class PlanningConsentError(PermissionError):
+    """A worker-backed planner lacks an active, exact purpose="planning" consent.
+
+    This is deliberately a distinct exception so the investigation agent never
+    turns a consent denial into its deterministic (or local) fallback. The
+    caller must surface it; no planning HTTP request is sent in this case.
+    """
 
 
 @dataclass
@@ -48,12 +66,48 @@ class AgentBounds:
     max_context_notes: int = 16
     max_requests: int = 4
     timeout_seconds: float = 60.0
+    # Argument budgets. These cap untrusted planner output before it can reach
+    # a tool or a database query; they never raise the execution ceilings above.
+    max_arg_str_chars: int = 256
+    max_arg_items: int = 16
+    max_arg_limit: int = 100
+    max_arg_pk: int = 2**31 - 1
 
 
 @dataclass
 class ToolCall:
     name: str
     arguments: dict[str, Any] = field(default_factory=dict)
+
+
+# Exact argument schema for every registered tool. A planner request that names
+# an undeclared argument, omits a required primary key or exceeds a ceiling is
+# rejected before any tool/query runs. (kind, ceiling):
+#   str      - string, ceiling = maximum characters
+#   pk/limit - positive int (bool is not accepted), ceiling = maximum value
+#   str_list - list of strings, ceiling = maximum item count
+#   int_list - list of positive ints, ceiling = maximum item count
+_TOOL_ARG_RULES: dict[str, dict[str, tuple[str, int]]] = {
+    "case_metadata": {},
+    "evidence_list": {},
+    "exact_artifact_refs": {"refs": ("str_list", 16)},
+    "search_hybrid": {"query": ("str", 512), "limit": ("limit", 20)},
+    "artifact_inspect": {"artifact_pk": ("pk", 2**31 - 1)},
+    "entities_for_artifact": {"artifact_pk": ("pk", 2**31 - 1)},
+    "relationships": {"entity_value": ("str", 256), "limit": ("limit", 25)},
+    "graph_expand": {"seed_pks": ("int_list", 16), "limit": ("limit", 25)},
+    "timeline": {"limit": ("limit", 50)},
+    "memories": {"question": ("str", 512), "limit": ("limit", 8)},
+    "findings": {"limit": ("limit", 25)},
+    "anomalies": {"limit": ("limit", 50)},
+    "watchlist_matches": {"limit": ("limit", 50)},
+    "credential_indicators": {"limit": ("limit", 50)},
+    "contradictions": {"limit": ("limit", 50)},
+    "compare_artifacts": {
+        "left_pk": ("pk", 2**31 - 1),
+        "right_pk": ("pk", 2**31 - 1),
+    },
+}
 
 
 class InvestigationAgent:
@@ -68,6 +122,16 @@ class InvestigationAgent:
         self.session = session
         self.case_id = case_id
         self.bounds = bounds or AgentBounds()
+        # Hard ceilings: a caller may tighten these, but cannot raise them into
+        # an unbounded tool loop or an arbitrarily long-running investigation.
+        self.bounds.max_steps = min(max(1, int(self.bounds.max_steps)), 32)
+        self.bounds.max_tool_calls = min(max(1, int(self.bounds.max_tool_calls)), 128)
+        self.bounds.max_requests = min(max(1, int(self.bounds.max_requests)), 8)
+        self.bounds.timeout_seconds = min(max(0.001, float(self.bounds.timeout_seconds)), 600.0)
+        self.bounds.max_arg_str_chars = min(max(1, int(self.bounds.max_arg_str_chars)), 1024)
+        self.bounds.max_arg_items = min(max(1, int(self.bounds.max_arg_items)), 64)
+        self.bounds.max_arg_limit = min(max(1, int(self.bounds.max_arg_limit)), 500)
+        self.bounds.max_arg_pk = min(max(1, int(self.bounds.max_arg_pk)), 2**63 - 1)
         self.tool_calls = 0
         self.steps_taken = 0
         self.started = time.monotonic()
@@ -96,6 +160,57 @@ class InvestigationAgent:
 
     def _record_call(self) -> None:
         self.tool_calls += 1
+
+    def _validated_arguments(self, name: str, args: Any) -> dict[str, Any] | None:
+        """Return a size-checked argument copy, or None if the call is invalid.
+
+        Unknown/extra keys, wrong types, missing primary keys, oversized lists
+        and oversized strings are all rejected. No value is coerced: a string
+        "20" cannot silently become a limit and a bool cannot become an int.
+        """
+        rules = _TOOL_ARG_RULES.get(name)
+        if rules is None or not isinstance(args, dict):
+            return None
+        if set(args) - set(rules):
+            return None  # unknown/extra arguments are never ignored
+        clean: dict[str, Any] = {}
+        for key, (kind, ceiling) in rules.items():
+            if key not in args:
+                if kind == "pk":
+                    return None  # a primary key is required
+                continue  # optional arguments use the tool's own default
+            value = args[key]
+            if kind == "str":
+                limit = min(ceiling, int(self.bounds.max_arg_str_chars))
+                if not isinstance(value, str) or len(value) > limit:
+                    return None
+                clean[key] = value
+            elif kind in ("pk", "limit"):
+                cap_key = "max_arg_pk" if kind == "pk" else "max_arg_limit"
+                limit = min(ceiling, int(getattr(self.bounds, cap_key)))
+                if isinstance(value, bool) or not isinstance(value, int):
+                    return None
+                if not 0 < value <= limit:
+                    return None
+                clean[key] = value
+            elif kind in ("str_list", "int_list"):
+                count = min(ceiling, int(self.bounds.max_arg_items))
+                if not isinstance(value, (list, tuple)) or len(value) > count:
+                    return None
+                items: list[Any] = []
+                for entry in value:
+                    if kind == "str_list":
+                        if not isinstance(entry, str) or len(entry) > int(self.bounds.max_arg_str_chars):
+                            return None
+                    elif isinstance(entry, bool) or not isinstance(entry, int):
+                        return None
+                    elif not 0 < entry <= int(self.bounds.max_arg_pk):
+                        return None
+                    items.append(entry)
+                clean[key] = items
+            else:
+                return None
+        return clean
 
     # ---- evidence-based observation for follow-up decisions ----
     def _build_observation(
@@ -419,29 +534,31 @@ class InvestigationAgent:
         ]
 
     def _invoke_tool(self, call: ToolCall) -> Any:
-        args = call.arguments or {}
+        # Re-check at execution time so a direct caller cannot bypass plan-time
+        # validation by constructing a ToolCall itself.
+        args = self._validated_arguments(call.name, call.arguments or {})
+        if args is None:
+            raise ValueError(f"Invalid arguments for investigation tool: {call.name}")
         handlers: dict[str, Callable[[], Any]] = {
             "case_metadata": self.tool_case_metadata,
             "evidence_list": self.tool_evidence_list,
-            "exact_artifact_refs": lambda: self.tool_exact_artifact_refs(
-                [str(v) for v in args.get("refs", [])]),
-            "search_hybrid": lambda: self.tool_search_hybrid(
-                str(args.get("query", "")), int(args.get("limit", 20))),
-            "artifact_inspect": lambda: self.tool_artifact_inspect(int(args["artifact_pk"])),
-            "entities_for_artifact": lambda: self.tool_entities_for_artifact(int(args["artifact_pk"])),
+            "exact_artifact_refs": lambda: self.tool_exact_artifact_refs(list(args.get("refs", []))),
+            "search_hybrid": lambda: self.tool_search_hybrid(args.get("query", ""), args.get("limit", 20)),
+            "artifact_inspect": lambda: self.tool_artifact_inspect(args["artifact_pk"]),
+            "entities_for_artifact": lambda: self.tool_entities_for_artifact(args["artifact_pk"]),
             "relationships": lambda: self.tool_relationships(
-                str(args.get("entity_value", "")), int(args.get("limit", 25))),
+                args.get("entity_value", ""), args.get("limit", 25)),
             "graph_expand": lambda: self.tool_graph_expand(
-                [int(v) for v in args.get("seed_pks", [])], int(args.get("limit", 25))),
-            "timeline": lambda: self.tool_timeline(int(args.get("limit", 50))),
-            "memories": lambda: self.tool_memories(str(args.get("question", "")), int(args.get("limit", 8))),
-            "findings": lambda: self.tool_findings(int(args.get("limit", 25))),
-            "anomalies": lambda: self.tool_anomalies(int(args.get("limit", 50))),
-            "watchlist_matches": lambda: self.tool_watchlist_matches(int(args.get("limit", 50))),
-            "credential_indicators": lambda: self.tool_credential_indicators(int(args.get("limit", 50))),
-            "contradictions": lambda: self.tool_contradictions(int(args.get("limit", 50))),
+                list(args.get("seed_pks", [])), args.get("limit", 25)),
+            "timeline": lambda: self.tool_timeline(args.get("limit", 50)),
+            "memories": lambda: self.tool_memories(args.get("question", ""), args.get("limit", 8)),
+            "findings": lambda: self.tool_findings(args.get("limit", 25)),
+            "anomalies": lambda: self.tool_anomalies(args.get("limit", 50)),
+            "watchlist_matches": lambda: self.tool_watchlist_matches(args.get("limit", 50)),
+            "credential_indicators": lambda: self.tool_credential_indicators(args.get("limit", 50)),
+            "contradictions": lambda: self.tool_contradictions(args.get("limit", 50)),
             "compare_artifacts": lambda: self.tool_compare_artifacts(
-                int(args["left_pk"]), int(args["right_pk"])),
+                args["left_pk"], args["right_pk"]),
         }
         handler = handlers.get(call.name)
         if handler is None:
@@ -449,6 +566,31 @@ class InvestigationAgent:
         return handler()
 
     # ---- planning ----
+    @staticmethod
+    def _planner_accepts_context(planner: Callable[..., Any]) -> bool:
+        """True when a planner can receive this case's session/case_id."""
+        try:
+            parameters = inspect.signature(planner).parameters
+        except (TypeError, ValueError):
+            return False
+        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+            return True
+        for name in ("session", "case_id"):
+            parameter = parameters.get(name)
+            if parameter is None or parameter.kind not in (
+                inspect.Parameter.KEYWORD_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            ):
+                return False
+        return True
+
+    def _call_planner(self, planner: Callable[..., Any], question: str,
+                      catalog: list[dict[str, Any]]) -> Any:
+        """Pass the case context to planners that accept it (legacy 2-arg safe)."""
+        if self._planner_accepts_context(planner):
+            return planner(question, catalog, session=self.session, case_id=self.case_id)
+        return planner(question, catalog)
+
     def _parse_plan(self, raw: Any) -> list[ToolCall]:
         """Parse a planner response into validated ToolCall objects."""
         if isinstance(raw, str):
@@ -470,30 +612,36 @@ class InvestigationAgent:
                 continue
             if not isinstance(name, str) or name not in valid or not isinstance(args, dict):
                 continue
+            clean_args = self._validated_arguments(name, args)
+            if clean_args is None:
+                continue  # unknown/extra/oversized arguments reject the whole call
             if name in chosen or name in self.attempted_tools:
                 continue  # no repeated tools, including within one plan
             chosen.add(name)
-            calls.append(ToolCall(name, args))
+            calls.append(ToolCall(name, clean_args))
         return calls
 
     def plan(self, question: str, planner: Callable[[str, list[dict[str, Any]]], Any] | None) -> list[ToolCall]:
         """Ask the model planner to choose tools; fall back deterministically."""
         if planner is not None and self._budget_ok():
             try:
-                calls = self._parse_plan(planner(question, self.tool_catalog()))
+                calls = self._parse_plan(self._call_planner(planner, question, self.tool_catalog()))
                 if calls:
                     return calls
-            except Exception as exc:  # planner failure must not block retrieval
+            except PlanningConsentError:
+                raise  # a consent denial must never silently become local planning
+            except Exception as exc:  # ordinary planner failure must not block retrieval
                 self.planning_error = str(exc)
         return self._fallback_plan(question)
 
     def _fallback_plan(self, question: str) -> list[ToolCall]:
         """Deterministic, bounded plan used when no model planner is available."""
+        question = str(question)[: int(self.bounds.max_arg_str_chars)]
         q_lower = question.lower()
         calls: list[ToolCall] = []
         refs = list(dict.fromkeys(m.group().upper() for m in re.finditer(r"\b[A-Z]{2,}-\d+\b", question)))
         if refs:
-            calls.append(ToolCall("exact_artifact_refs", {"refs": refs}))
+            calls.append(ToolCall("exact_artifact_refs", {"refs": refs[: int(self.bounds.max_arg_items)]}))
         calls.append(ToolCall("search_hybrid", {"query": question, "limit": 20}))
         if any(t in q_lower for t in ("entity", "relationship", "connected", "linked", "associated")):
             calls.append(ToolCall("relationships", {"entity_value": question, "limit": 25}))
@@ -625,7 +773,8 @@ class InvestigationAgent:
                     break
                 before_artifacts, before_notes = len(items), len(self.context_notes)
                 try:
-                    follow_up = self._parse_plan(planner(
+                    follow_up = self._parse_plan(self._call_planner(
+                        planner,
                         "Follow-up planning for a digital forensic investigation. "
                         "Return ONLY a JSON object {\"tools\":[...]} with at most six "
                         "tools, or {\"tools\":[]} when the observation is sufficient. "
@@ -634,6 +783,8 @@ class InvestigationAgent:
                         + json.dumps(observation, default=str, ensure_ascii=False),
                         self.tool_catalog(),
                     ))
+                except PlanningConsentError:
+                    raise  # consent revoked mid-run: stop, do not fall back locally
                 except Exception as exc:
                     self.planning_error = str(exc)
                     break
@@ -655,25 +806,129 @@ class InvestigationAgent:
                                       max_artifacts=max_artifacts)
 
 
+_LOCAL_CONNECTION_PREFIX = "local-worker:"
+
+
+def stable_local_connection_id(worker_url: str) -> str:
+    """Deterministic connection id for the trusted local worker endpoint.
+
+    Exposed so the consent-granting UI can store the exact same connection id
+    that ``worker_tool_planner`` checks. It is derived only from the worker URL,
+    never from a request body, so it cannot vary between grant and check.
+    """
+    normalized = str(worker_url or "").strip().rstrip("/").casefold()
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+    return f"{_LOCAL_CONNECTION_PREFIX}{digest}"
+
+
+def _planning_path(*, provider: str, connection_id: str | None) -> str:
+    """Worker route used for planning; decided only by trusted caller inputs."""
+    return "/generate/case-chat" if connection_id and provider == "openai" else "/generate"
+
+
+def planning_consent_scope(
+    *, worker_url: str, provider: str, connection_id: str | None
+) -> tuple[str, str]:
+    """Return the exact ``(connection_id, endpoint)`` of a planning consent.
+
+    This is the destination identity bound to purpose="planning". Both grant and
+    check must use it, otherwise ``authorize`` returns False and no request is
+    sent. The caller-supplied connection id wins; otherwise a stable id for the
+    local worker URL is used. The endpoint is the full worker route, so granting
+    consent for a different route/provider/model can never authorize this one.
+    """
+    base = str(worker_url or "").strip().rstrip("/")
+    if not base:
+        raise ValueError("Worker URL is not configured")
+    supplied = str(connection_id or "").strip()
+    consent_connection = supplied or stable_local_connection_id(base)
+    return consent_connection, f"{base}{_planning_path(provider=provider, connection_id=supplied)}"
+
+
 def worker_tool_planner(
-    *, case_id: int, provider: str, model: str, connection_id: str | None = None
-) -> Callable[[str, list[dict[str, Any]]], Any]:
+    *,
+    provider: str,
+    model: str,
+    case_id: int | None = None,
+    connection_id: str | None = None,
+    session=None,
+) -> Callable[..., Any]:
     """Build a model-directed planner backed by the trusted local worker.
 
-    The initial planning request sends only the question and the read-only tool
-    catalogue in ``mode="raw"``. Follow-up requests add the bounded observation
-    summary built by ``InvestigationAgent._build_observation`` (untrusted data,
-    not instructions). Every request keeps the caller's provider, model and
-    ``case_chat_connection_id`` unchanged: there is no silent provider fallback.
-    The model cannot exceed the registered tool set. Any failure is handled by
-    ``InvestigationAgent.plan`` with the deterministic fallback.
+    Before *every* planning HTTP request the caller-provided case context must
+    carry an active, exact purpose="planning" consent for this provider,
+    connection, worker endpoint and model (Master-owned
+    ``app.analysis.cloud_consent.authorize``). A missing context, a missing or
+    revoked consent, or a consent for another destination raises
+    ``PlanningConsentError``: no request is sent, there is no fallback to a
+    local model, another connection or another endpoint.
+
+    ``session``/``case_id`` may be supplied to the factory and/or overridden on
+    each call to the returned planner; ``InvestigationAgent`` passes its own
+    case context automatically. The initial request sends only the question and
+    read-only tool catalogue in ``mode="raw"``; follow-ups add the bounded
+    observation summary built by ``InvestigationAgent._build_observation``
+    (untrusted data, not instructions). Ordinary planner failures still fall
+    back to the deterministic plan, but consent failures never do.
     """
     import httpx
     from app.config import get_config
     from app.util.worker_auth import worker_headers
 
-    def plan(question: str, catalog: list[dict[str, Any]]) -> Any:
+    factory_session = session
+    factory_case_id = case_id
+
+    def plan(
+        question: str,
+        catalog: list[dict[str, Any]],
+        *,
+        session=None,
+        case_id: int | None = None,
+    ) -> Any:
+        # Call-level context wins; the factory values are the normal wiring.
+        effective_session = session if session is not None else factory_session
+        effective_case_id = case_id if case_id is not None else factory_case_id
+        if effective_session is None or effective_case_id is None:
+            raise PlanningConsentError(
+                "Investigation planning requires an active case context: pass "
+                "session= and case_id= to worker_tool_planner (or to the planner call). "
+                "No planning request was sent."
+            )
+        if not str(provider or "").strip() or not str(model or "").strip():
+            raise PlanningConsentError(
+                "Investigation planning requires a provider and a model to identify "
+                "the consented destination. No planning request was sent."
+            )
         config = get_config()
+        consent_connection, endpoint = planning_consent_scope(
+            worker_url=config.worker.url, provider=provider, connection_id=connection_id,
+        )
+        try:
+            from app.analysis.cloud_consent import authorize
+
+            allowed = authorize(
+                effective_session,
+                effective_case_id,
+                "planning",
+                provider=provider,
+                connection_id=consent_connection,
+                endpoint=endpoint,
+                model=model,
+            )
+        except Exception as exc:
+            raise PlanningConsentError(
+                f"Planning consent could not be verified for this case: {exc}. "
+                "No planning request was sent."
+            ) from exc
+        if allowed is not True:
+            raise PlanningConsentError(
+                "Investigation planning is not authorized for this case. An active, "
+                "exact purpose='planning' consent is required for "
+                f"provider={provider!r}, model={model!r}, endpoint={endpoint!r}. "
+                "No planning request was sent; no local or alternate destination "
+                "was used."
+            )
+
         instruction = (
             "You are selecting retrieval tools for a digital forensic investigation. "
             "Return ONLY a JSON object of the form "
@@ -686,7 +941,7 @@ def worker_tool_planner(
             f"Question: {question}\nTool catalog: {json.dumps(catalog, ensure_ascii=False)}"
         )
         payload: dict[str, Any] = {
-            "case_id": case_id,
+            "case_id": effective_case_id,
             "question": instruction,
             "mode": "raw",
             "require_case_evidence": False,
@@ -696,12 +951,10 @@ def worker_tool_planner(
             "context_window_tokens": 2048,
             "timeout_seconds": 30,
         }
-        path = "/generate"
         if connection_id and provider == "openai":
             payload["case_chat_connection_id"] = connection_id
-            path = "/generate/case-chat"
         with httpx.Client(timeout=30.0, headers=worker_headers()) as client:
-            response = client.post(f"{config.worker.url}{path}", json=payload)
+            response = client.post(endpoint, json=payload)
             response.raise_for_status()
             body = response.json()
         answer = str(body.get("answer") or "")

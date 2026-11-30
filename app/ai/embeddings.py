@@ -29,14 +29,27 @@ _HTTP_CLIENT: httpx.Client | None = None
 
 
 async def _cloud_embed(config, key, body, timeout):
-    from app.analysis.cloud_scheduler import get_semaphore
-    async with get_semaphore():
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
-            return await client.post(
-                f"{config.ollama.cloud_base_url.rstrip('/')}/embeddings",
-                headers={"Authorization": f"Bearer {key}"},
-                json=body,
-            )
+    """Send one embedding request under the authoritative provider lease."""
+    import hashlib
+
+    from app.analysis.cloud_scheduler import get_semaphore, pace_request
+    from app.analysis.provider_budget import with_lease
+
+    endpoint = config.ollama.cloud_base_url.rstrip("/")
+    connection_id = "embedding:" + hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:16]
+    provider_key = f"cloud:{connection_id}"
+
+    async def action():
+        async with get_semaphore():
+            await pace_request(provider_key)
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+                return await client.post(
+                    f"{endpoint}/embeddings",
+                    headers={"Authorization": f"Bearer {key}"},
+                    json=body,
+                )
+
+    return await with_lease(provider_key, action)
 
 
 def _http_client() -> httpx.Client:
@@ -246,7 +259,7 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
                     )
                 from urllib.parse import urlsplit
 
-                from app.analysis.cloud_authorization import authorize_destination
+                from app.analysis.cloud_consent import authorize as authorize_cloud
 
                 endpoint = config.ollama.cloud_base_url.strip().rstrip("/")
                 parsed = urlsplit(endpoint)
@@ -261,14 +274,19 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
                 ):
                     raise EmbeddingError("The configured cloud embedding endpoint is invalid")
                 # A stable identity for the embedding destination. Authorizing
-                # this exact scope is required; a chat-model consent does not
-                # implicitly authorize a different model/endpoint.
+                # this exact purpose/scope is required; a chat-model consent
+                # does not implicitly authorize embeddings or a different
+                # model/endpoint. The purpose-scoped service also honours the
+                # legacy case flag for purposes it is allowed to cover, but
+                # "embeddings" must be explicitly granted. No local fallback.
                 connection_id = "embedding:" + hashlib.sha256(
                     endpoint.encode("utf-8")
                 ).hexdigest()[:16]
-                if not authorize_destination(
+                if not authorize_cloud(
                     session,
                     case_id,
+                    "embeddings",
+                    provider="openai",
                     connection_id=connection_id,
                     endpoint=endpoint,
                     model=model,

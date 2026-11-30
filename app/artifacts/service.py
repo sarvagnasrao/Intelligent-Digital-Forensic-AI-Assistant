@@ -45,6 +45,18 @@ CHUNK_OVERLAP = 200
 SNIPPET_WIDTH = 240
 REGEX_SCAN_LIMIT = 5000
 
+# SQLite's default bind-parameter limit is 999. Keep every IN (...) list well
+# below it and, crucially, visit *all* values instead of silently dropping the
+# tail with a hard-coded slice.
+_DB_BATCH_SIZE = 400
+
+
+def _batched(values: Sequence | set, size: int = _DB_BATCH_SIZE):
+    """Yield complete, bounded batches of ``values`` (never a truncated head)."""
+    items = list(values)
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
 
 def purge_artifact_rows(session: Session, artifacts: Sequence[Artifact]) -> int:
     """Delete artifact records and their dependent analysis/index rows.
@@ -66,10 +78,10 @@ def purge_artifact_rows(session: Session, artifacts: Sequence[Artifact]) -> int:
         points = points_by_case.setdefault(int(artifact.case_id), set())
         if artifact.vector_id:
             points.add(str(artifact.vector_id))
-    for start in range(0, len(artifact_ids), 500):
+    for batch in _batched(artifact_ids):
         rows = session.execute(
             select(ArtifactChunk.case_id, ArtifactChunk.vector_id).where(
-                ArtifactChunk.artifact_id.in_(artifact_ids[start:start + 500]),
+                ArtifactChunk.artifact_id.in_(batch),
                 ArtifactChunk.vector_id.is_not(None),
             )
         )
@@ -81,12 +93,11 @@ def purge_artifact_rows(session: Session, artifacts: Sequence[Artifact]) -> int:
             unavailable = False
             for case_id, point_ids in points_by_case.items():
                 collection = f"{config.qdrant.collection_prefix}{case_id}"
-                point_list = list(point_ids)
-                for start in range(0, len(point_ids), 500):
+                for batch in _batched(point_ids):
                     try:
                         response = client.post(
                             f"{config.qdrant.url}/collections/{collection}/points/delete",
-                            json={"points": point_list[start:start + 500]},
+                            json={"points": batch},
                         )
                         if response.status_code >= 400:
                             logging.getLogger(__name__).warning(
@@ -111,48 +122,62 @@ def purge_artifact_rows(session: Session, artifacts: Sequence[Artifact]) -> int:
         str(item.artifact_id) for item in artifacts if item.artifact_id
     }
     db_refs = {str(value) for value in artifact_ids}
-    findings = session.execute(
-        select(Finding).where(Finding.case_id.in_(case_ids))
-    ).scalars().all()
-    for finding in findings:
-        if not finding.ai_citations_json:
-            continue
-        try:
-            citations = json.loads(finding.ai_citations_json)
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(citations, list):
-            continue
-        filtered = [
-            citation for citation in citations
-            if not isinstance(citation, dict)
-            or (
-                str(citation.get("db_id", "")) not in db_refs
-                and str(citation.get("artifact_id", "")) not in artifact_refs
-            )
-        ]
-        if len(filtered) != len(citations):
-            finding.ai_citations_json = json.dumps(filtered)
+    # Findings carry historical provenance in ai_citations_json. Scrub only
+    # references to the artifacts actually being deleted, across every case,
+    # with the same bounded batching as the row deletions below.
+    for case_batch in _batched(case_ids):
+        findings = session.execute(
+            select(Finding).where(Finding.case_id.in_(case_batch))
+        ).scalars().all()
+        for finding in findings:
+            if not finding.ai_citations_json:
+                continue
+            try:
+                citations = json.loads(finding.ai_citations_json)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(citations, list):
+                continue
+            filtered = [
+                citation for citation in citations
+                if not isinstance(citation, dict)
+                or (
+                    str(citation.get("db_id", "")) not in db_refs
+                    and str(citation.get("artifact_id", "")) not in artifact_refs
+                )
+            ]
+            if len(filtered) != len(citations):
+                finding.ai_citations_json = json.dumps(filtered)
 
     # Authoritative support lookup: use the normalized support table instead
     # of parsing legacy JSON blobs. Only pending edges are removed; a reviewed
     # relationship is preserved with its decision and original provenance.
     from app.analysis.models import RelationshipStatus, RelationshipSupport
 
-    support_rows = session.execute(
-        select(RelationshipSupport).where(
-            RelationshipSupport.artifact_id.in_(list(artifact_id_set)[:400])
-        )
-    ).scalars().all()
-    support_rel_ids = {row.relationship_id for row in support_rows}
-    relationships = []
-    if support_rel_ids:
-        relationships = list(session.execute(
-            select(EntityRelationship).where(
-                EntityRelationship.case_id.in_(case_ids),
-                EntityRelationship.id.in_(list(support_rel_ids)[:400]),
+    support_relationship_ids: set[int] = set()
+    for batch in _batched(artifact_id_set):
+        support_rows = session.execute(
+            select(RelationshipSupport).where(
+                RelationshipSupport.artifact_id.in_(batch)
             )
-        ).scalars().all())
+        ).scalars().all()
+        support_relationship_ids.update(
+            int(row.relationship_id) for row in support_rows
+        )
+
+    relationships: list[EntityRelationship] = []
+    for batch in _batched(support_relationship_ids):
+        for relationship in session.execute(
+            select(EntityRelationship).where(
+                EntityRelationship.id.in_(batch)
+            )
+        ).scalars().all():
+            # Ids are globally unique; keep the original case scoping so a
+            # mislinked support row from another case is never touched.
+            if int(relationship.case_id) in case_ids:
+                relationships.append(relationship)
+
+    deleted_relationship_ids: list[int] = []
     for relationship in relationships:
         if relationship.status != RelationshipStatus.PENDING:
             try:
@@ -164,24 +189,28 @@ def purge_artifact_rows(session: Session, artifacts: Sequence[Artifact]) -> int:
             details["unsupported_after_artifact_deletion"] = True
             relationship.details_json = json.dumps(details)
             continue
+        deleted_relationship_ids.append(int(relationship.id))
         session.delete(relationship)
-    session.execute(
-        delete(RelationshipSupport).where(
-            RelationshipSupport.artifact_id.in_(list(artifact_id_set)[:400])
-        )
-    )
-    deleted_relationship_ids = [
-        rel.id for rel in relationships if rel.status == RelationshipStatus.PENDING
-    ]
-    if deleted_relationship_ids:
+
+    # Drop every support row citing a deleted artifact, including rows that
+    # back reviewed relationships: the relationship keeps its decision and its
+    # unsupported marker, only the stale source citation is removed.
+    for batch in _batched(artifact_id_set):
         session.execute(
             delete(RelationshipSupport).where(
-                RelationshipSupport.relationship_id.in_(deleted_relationship_ids)
+                RelationshipSupport.artifact_id.in_(batch)
+            )
+        )
+    # Pending edges are gone, so their remaining evidence-level support is
+    # invalid too. Batch the full list: no id past the first page is dropped.
+    for batch in _batched(deleted_relationship_ids):
+        session.execute(
+            delete(RelationshipSupport).where(
+                RelationshipSupport.relationship_id.in_(batch)
             )
         )
 
-    for start in range(0, len(artifact_ids), 400):
-        batch = artifact_ids[start:start + 400]
+    for batch in _batched(artifact_ids):
         entity_ids = select(Entity.id).where(Entity.artifact_id.in_(batch))
         session.execute(delete(TimelineEvent).where(
             (TimelineEvent.artifact_id.in_(batch))
@@ -1311,10 +1340,10 @@ class SearchService:
             if not next_offset or not points:
                 break
             offset = next_offset
-        for start in range(0, len(stale), 500):
+        for batch in _batched(stale):
             await self.client.post(
                 f"{self.config.qdrant.url}/collections/{collection}/points/delete?wait=true",
-                json={"points": stale[start:start + 500]},
+                json={"points": batch},
                 timeout=120.0,
             )
         return {"removed": len(stale)}

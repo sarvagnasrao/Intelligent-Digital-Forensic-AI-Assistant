@@ -37,6 +37,7 @@ def load_all_models() -> None:
         LeadReconsideration,
         Watchlist,
         WatchlistMatch,
+        CloudDestinationConsent,
     )
     from app.findings.models import Finding, FindingArtifactLink, FindingOrigin, FindingStatus  # noqa: F401
     from app.reports.models import Report, ReportFormat, ReportStatus  # noqa: F401
@@ -80,6 +81,7 @@ __all__ = [
     "RelationshipSupport",
     "Watchlist",
     "WatchlistMatch",
+    "CloudDestinationConsent",
     "Finding",
     "FindingStatus",
     "FindingOrigin",

@@ -1,5 +1,20 @@
 # IDFA Changelog
 
+## Release-blocker closure (2026-11-30)
+
+- Artifact deletion now batches every ID list in 400-parameter slices; no ID
+  beyond the first 400 is excluded, and reviewed relationships/provenance survive.
+- RelationshipSupport source FKs changed to ON DELETE CASCADE (model + migration
+  026) so a deleted source cannot violate the single-source CHECK; support rows
+  are active provenance while decisions and audit history remain.
+- Purpose-scoped cloud consent service and table (migration 027) added for chat,
+  evidence, embeddings and planning, with independent grants/revocations.
+- One authoritative provider lease per outbound request; `with_lease()` cancels
+  and awaits children before release; local cancellation is not claimed as remote
+  termination.
+- PROJECT_STATE duplicate top-level `implementation_ledger` key removed and all
+  55 canonical tasks reconciled with separate implementation/verification fields.
+
 ## 15-agent integrated completion operation (2026-11-30)
 
 - Evidence: split-set `file_state` truthfulness, canonical segment ordering,

@@ -290,6 +290,12 @@ tasks:
     - PROJECT_COMPLETION_BACKLOG.md
     commit: null
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P00-01:
     title: Reconcile checkout and establish the canonical ledger
     priority: P0
@@ -301,6 +307,12 @@ tasks:
     - c8f730f6d086b860037ae991dff5f92b6839578b
     commit: c8f730f6d086b860037ae991dff5f92b6839578b
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P00-02:
     title: Reproducible Python runtime and test environment
     priority: P1
@@ -313,6 +325,12 @@ tasks:
     - docs/verification/FINAL_GATE.md
     commit: c4b5ac994589cacf0852e23fe9e744d2a9a7b8d1
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P00-03:
     title: Diagnose full-suite stall and existing regression
     priority: P1
@@ -329,6 +347,12 @@ tasks:
     - 1089 passed, 3 skipped in 2000.73s, exit 0 at f7252e8
     commit: da452c4576dccf9c6cb7e08629b09d2d5bf6de89
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P00-04:
     title: Quality gates and CI
     priority: P1
@@ -345,6 +369,12 @@ tasks:
     - 1089 passed, 3 skipped in 2000.73s, exit 0 at f7252e8
     commit: 5610fbc
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P01-01:
     title: Authenticate local worker (SEC-01A)
     priority: P0
@@ -360,6 +390,12 @@ tasks:
     - docs/verification/FINAL_GATE.md
     commit: 0d6f3723d0865cc32c5a3f57a7646ad348e9df06
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P01-02:
     title: Registered-evidence authorization (SEC-01B)
     priority: P0
@@ -372,6 +408,12 @@ tasks:
     - 78c27d3
     commit: 78c27d3
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P01-03:
     title: Protect provider secrets and enforce consent
     priority: P0
@@ -384,6 +426,12 @@ tasks:
     - 473da2e15bc4d309057a57e5340d869e58706ff9
     commit: 473da2e15bc4d309057a57e5340d869e58706ff9
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P01-04:
     title: Independent evidence copy integrity
     priority: P0
@@ -395,6 +443,12 @@ tasks:
     - f0abe086532fcd0985d16eff00d6ca47ce0fcfea
     commit: f0abe086532fcd0985d16eff00d6ca47ce0fcfea
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P01-05:
     title: Safe database backup and restore
     priority: P0
@@ -407,6 +461,12 @@ tasks:
     - 0108404
     commit: 0108404
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P01-06:
     title: Enforce authorization at service boundaries
     priority: P0
@@ -419,6 +479,12 @@ tasks:
     - 61b1e90
     commit: 61b1e90
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P01-07:
     title: Contain unsafe AI context and unsupported answers
     priority: P0
@@ -432,6 +498,12 @@ tasks:
     - fc74936
     commit: fc74936
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P01-08:
     title: Authentication lifecycle and privacy baseline
     priority: P1
@@ -447,6 +519,12 @@ tasks:
     - 1089 passed, 3 skipped in 2000.73s, exit 0 at f7252e8
     commit: 3b5165bcacec6107f478e62fd03131788acf43bd
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P02-01:
     title: Complete case lifecycle and archive behavior
     priority: P1
@@ -459,6 +537,12 @@ tasks:
     - fc74936
     commit: fc74936
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P02-02:
     title: Complete bulk intake and evidence lifecycle
     priority: P1
@@ -476,6 +560,12 @@ tasks:
     - 1089 passed, 3 skipped in 2000.73s, exit 0 at f7252e8
     commit: 5360e68bfddcdca10ec4198bb069abeb4dbb2fe1
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P02-03:
     title: Validate image readers and filesystem matrix
     priority: P1
@@ -490,6 +580,12 @@ tasks:
     - 114 passed, 2 skipped after lead suffix/EWF fixes
     commit: f2614ce7d1c1059cef36eeb23b6336120ad6686c
     blocker: EWF and several filesystem fixtures unavailable; see D-2026-11-27-011.
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: EWF/FAT16/NTFS/exFAT/ext fixtures
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P02-04:
     title: Examination queue, coverage and recovery
     priority: P1
@@ -499,6 +595,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P02-05:
     title: Deleted-file examination and honest recovery scope
     priority: P1
@@ -509,6 +611,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P03-01:
     title: Validate existing text, PDF, Office and contact extractors
     priority: P1
@@ -518,6 +626,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P03-02:
     title: Structured browser, SQLite, registry and event artifacts
     priority: P1
@@ -527,6 +641,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: python-registry, python-evtx
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P03-03:
     title: Email, attachments and remaining document formats
     priority: P1
@@ -536,6 +656,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P03-04:
     title: Image metadata and OCR
     priority: P1
@@ -545,6 +671,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: Tesseract, Pillow
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P03-05:
     title: Audio/video metadata and transcription
     priority: P1
@@ -554,6 +686,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: local transcription model, mutagen fallback
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P04-01:
     title: Repair FTS query syntax and search failure reporting
     priority: P1
@@ -565,6 +703,12 @@ tasks:
     - 'Implementation-first: search error and syntax handling edited; unverified.'
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P04-02:
     title: Reliable embeddings, index lifecycle and hybrid retrieval
     priority: P1
@@ -574,6 +718,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P04-03:
     title: Reproducible retrieval benchmark
     priority: P1
@@ -583,6 +733,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected; runtime acceptance pending
+    external_dependency: benchmark fixtures (owner-prohibited execution)
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P05-01:
     title: Grounded context, citation and claim support
     priority: P1
@@ -593,6 +749,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P05-02:
     title: AI model lifecycle, errors and investigator workflow
     priority: P1
@@ -605,6 +767,12 @@ tasks:
     - '2026-11-28: native Windows synthetic case-chat smoke passed with a mocked named cloud endpoint; see docs/verification/P05-02.md.'
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P05-03:
     title: End-to-end AI accuracy and refusal evaluation
     priority: P1
@@ -615,6 +783,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected; runtime acceptance pending
+    external_dependency: evaluation fixtures (owner-prohibited execution)
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P06-01:
     title: Entity extraction, normalization and identity review
     priority: P1
@@ -633,6 +807,12 @@ tasks:
     - 'Continuation checkpoint 2026-11-29: remaining production work includes incremental graph, cloud concurrency, autonomous analysis depth, investigation agent, graph/timeline/geo UI, anomaly/credentials/watchlists/comparison, extended extraction, security hardening, deployment. Execution limits prevent full completion; checkpoint saved.'
     commit: d5f9e53a14ae761d82c6946b896fecff8afba583
     blocker: 'Runtime acceptance intentionally not run at the request of the owner.'
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P06-02:
     title: Evidence-backed interactive knowledge graph
     priority: P1
@@ -643,6 +823,12 @@ tasks:
     - 'Implementation-first: case-scoped relationship graph added; native GUI and source drill-down unverified.'
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P06-03:
     title: Complete timeline and event correlation
     priority: P1
@@ -653,6 +839,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P07-01:
     title: Anomaly detection and entropy analysis
     priority: P1
@@ -663,6 +855,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P07-02:
     title: Credential discovery and review
     priority: P1
@@ -673,6 +871,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P07-03:
     title: Case keyword watchlists
     priority: P1
@@ -682,6 +886,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P07-04:
     title: Evidence-backed contradiction detection
     priority: P1
@@ -693,6 +903,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P07-05:
     title: Offline Geo Map and geographic evidence
     priority: P1
@@ -704,6 +920,12 @@ tasks:
     - 'Implementation-first: offline source-backed text-coordinate inspector added; unverified, not a map.'
     commit: null
     blocker: 'No verified local map assets or EXIF/IP coordinate pipeline; text-coordinate inspector is unverified and not a map.'
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: geoip2 package, licensed GeoIP DB, offline map assets
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P07-06:
     title: Artifact comparison and entity/case briefing
     priority: P2
@@ -714,6 +936,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P08-01:
     title: Investigation notes and finding lifecycle
     priority: P1
@@ -724,6 +952,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P08-02:
     title: Consistent evidence removal, findings and reports
     priority: P1
@@ -734,6 +968,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P08-03:
     title: Complete audit and custody event coverage
     priority: P1
@@ -745,6 +985,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P08-04:
     title: Case bundle import/export and safe migrations
     priority: P1
@@ -756,6 +1002,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P08-05:
     title: Tamper-evident audit and report integrity
     priority: P2
@@ -766,6 +1018,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P09-01:
     title: Forensic performance baseline
     priority: P1
@@ -777,6 +1035,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected; runtime acceptance pending
+    external_dependency: benchmark hardware/run (owner-prohibited execution)
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P09-02:
     title: Bound memory and optimize bottlenecks
     priority: P1
@@ -786,6 +1050,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P09-03:
     title: Hardware and storage monitoring
     priority: P1
@@ -795,6 +1065,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P10-01:
     title: Repair existing GUI regressions and thread lifecycle
     priority: P1
@@ -810,6 +1086,12 @@ tasks:
     - 1089 passed, 3 skipped in 2000.73s, exit 0 at f7252e8
     commit: c676c36b23ab5e2fe1fced487032cdb007ca7c7d
     blocker: null
+    implementation_status: IMPLEMENTED (historical evidence)
+    verification_status: VERIFIED_HISTORICAL
+    production_integration: connected to production source
+    external_dependency: none
+    remaining_implementation_work: none identified in source
+    acceptance_blocker: none identified
   P10-02:
     title: Consistent case-centric navigation and truthful states
     priority: P1
@@ -824,6 +1106,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P10-03:
     title: Native Windows visual and accessibility acceptance
     priority: P1
@@ -834,6 +1122,12 @@ tasks:
     - '2026-11-28: native Windows navigation smoke opened all global/case pages and five Settings panes at 125% Qt scaling. Full visual and accessibility gate remains planned.'
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected; runtime acceptance pending
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P11-01:
     title: Reliable setup, launcher and shutdown
     priority: P1
@@ -845,6 +1139,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P11-02:
     title: Offline assets and Windows installer
     priority: P1
@@ -857,6 +1157,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: model bundle, offline assets
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P11-03:
     title: Clean install, upgrade and uninstall acceptance
     priority: P1
@@ -868,6 +1174,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected; runtime acceptance pending
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P12-01:
     title: Full GUI-driven synthetic investigation
     priority: P1
@@ -892,6 +1204,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected; runtime acceptance pending
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P12-02:
     title: Final requirements, security and evaluation review
     priority: P1
@@ -901,6 +1219,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected; runtime acceptance pending
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
   P12-03:
     title: Release documentation and final-year deliverables
     priority: P1
@@ -910,6 +1234,12 @@ tasks:
     evidence: []
     commit: null
     blocker: null
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    production_integration: connected to production source; runtime unverified
+    external_dependency: none
+    remaining_implementation_work: owner-authorized runtime acceptance
+    acceptance_blocker: runtime verification prohibited by owner
 last_audit_checks:
   compileall: exit 0
   portable_subset: 41 passed
@@ -1080,7 +1410,9 @@ final_sprint_reconciliation:
 approved_deferrals: []
 scope_decisions_path: docs/DECISIONS.md
 reporting_protocol: AGENTS_STRICT_REPORTING.md
-implementation_ledger: per-task entries below include implementation_status and verification_status
+implementation_ledger_note: 'Per-task entries in implementation_ledger above include
+  implementation_status and verification_status; descriptive notes are kept here
+  to avoid duplicate top-level mapping keys.'
 canonical_files:
   plan: docs/MASTER_IMPLEMENTATION_PLAN.md
   ledger: PROJECT_STATE.yaml

@@ -1,4 +1,4 @@
-# IDFA migration inventory (001–025)
+# IDFA migration inventory (001–027)
 
 Reviewed 2026-11-30 by source inspection. **No migration was executed.** All
 revisions target SQLite; `batch_alter_table` is used where SQLite cannot ALTER
@@ -31,10 +31,12 @@ in place. Execution order is strictly by revision chain below.
 | 023 | 022 | Unique constraints `(relationship_id, artifact_id)` and `(relationship_id, evidence_id)` via batch | Batch-compatible | Drops both unique constraints | **Deduplicates exact rows** before adding constraints; keeps earliest `created_at`, tie-break lowest `id` | 022 |
 | 024 | 023 | CHECK `(artifact_id IS NULL) != (evidence_id IS NULL)` via batch with `copy_from` reflection | Batch-compatible | Drops the CHECK constraint | **Deletes invalid rows** (both sources or neither) and logs counts to the Alembic migration logger; preserves 023 constraints via reflection | 023 |
 | 025 | 024 | `anomaly_observations.content_key/status` + index; `credential_indicators.content_key/status` + index; `watchlist_matches.match_key/status` + index; `watchlists.active` via batch | Batch-compatible | Drops columns/indexes | No data deletion. Legacy rows keep NULL keys and `status='active'`; services derive keys on the first scan. Uniqueness is intentionally not enforced to avoid upgrade failures on historical duplicates | 024 |
+| 026 | 025 | Rebuilds `relationship_supports` with `artifact_id`/`evidence_id` `ON DELETE CASCADE`; preserves PKs, `created_at`, both unique constraints and the single-source CHECK; recreates three indexes | SQLite table rebuild | Reverse rebuild restores `ON DELETE SET NULL` | All rows copied unchanged; no deletion. Removes the conflict where `SET NULL` could create a neither-source row after source deletion | 025 |
+| 027 | 026 | `cloud_destination_consents` table (case, actor, purpose, provider, connection, endpoint, model, scope hash, timestamps, revocation) + four indexes | Compatible (create table/indexes) | Drops indexes and table | No existing data touched. Multiple purposes/destinations coexist; revoked rows retained as history | 026 |
 
 ## Consolidated assessment
 
-- **Order**: `001 → 002 → … → 025`; no branches or duplicate down_revision values.
+- **Order**: `001 → 002 → … → 027`; no branches or duplicate down_revision values.
 - **Existing-database safety**: 003/005/008/012/019 use batch mode; 023 deduplicates
   before unique constraints; 024 purges invalid rows before the CHECK. 009's
   downgrade is destructive to cloud-only analysis jobs by design — downgrade
@@ -47,5 +49,21 @@ in place. Execution order is strictly by revision chain below.
   rows explicitly on artifact/relationship deletion.
 - **Published migrations**: no published revision was rewritten in this freeze
   preparation. Any future schema change must add a new revision.
-- **Execution**: not performed; owner must apply `alembic upgrade head` (or an
-  equivalent reviewed procedure) when runtime verification is authorized.
+- **Execution**: not performed. Owner-authorized procedure:
+  1. Stop the GUI, analysis runner and worker; confirm no SQLite writers remain.
+  2. Back up the application database **and WAL/SHM sidecars** to a reviewed
+     location; record the SHA-256 and the pre-upgrade `alembic_version`.
+  3. Snapshot the configured data folder and verify the case manifest before
+     any schema change.
+  4. Apply revisions in order with `alembic upgrade head`; capture stdout/stderr
+     and the resulting `alembic_version`.
+  5. Reopen read-only and inspect `sqlite_master`, foreign keys, indexes and the
+     row counts of migrated tables against the backup.
+  6. Rollback prerequisite: restore the exact backed-up database+sidecars while
+     all processes are stopped, or run `alembic downgrade <target>` only after
+     confirming the target downgrade is non-destructive. Revision 009's
+     downgrade deletes cloud-only analysis jobs — do not use it on a case with
+     cloud work unless that loss is accepted; revisions 023/024/026 rebuild
+     tables and must be downgraded in reverse order only.
+  7. Record the applied revision, backup digest, operator and outcome in the
+     verification record before authorizing runtime checks.

@@ -25,7 +25,12 @@ _RESERVATION_TTL_SECONDS = 120
 
 
 class LeaseLostError(RuntimeError):
-    """The provider lease is no longer valid; transmission must stop."""
+    """The provider lease is no longer valid; local transmission was cancelled.
+
+    Cancelling an outbound request stops only the local HTTP transmission. It
+    is not confirmation that the remote provider stopped processing that
+    request, so callers must preserve that distinction in what they report.
+    """
 
 
 @dataclass
@@ -261,6 +266,10 @@ async def provider_slot(
     finally:
         if renew_task is not None:
             renew_task.cancel()
+            # Let the renewal coroutine actually unwind before the reservation
+            # row is deleted; a renewal still in flight must not resurrect a
+            # lease after it has been released.
+            await asyncio.gather(renew_task, return_exceptions=True)
         if owner is not None:
             release_slot(owner)
 
@@ -270,7 +279,11 @@ async def with_lease(provider_key: str, action, *, max_wait: float = 30.0):
 
     The action is cancelled as soon as the renewal task reports lost
     ownership, expiry, repeated renewal failure or database unavailability.
-    The reservation is always released by ``provider_slot``'s finally block.
+    On every exit path - normal completion, lease loss, or cancellation of the
+    owning task - both children are cancelled and awaited to completion before
+    ``provider_slot`` releases the authoritative reservation. No provider
+    request can therefore still be transmitting after its slot is freed, and
+    an owning-task cancellation leaves no orphan request or lease behind.
     """
     health = LeaseHealth()
     async with provider_slot(provider_key, max_wait=max_wait, health=health):
@@ -282,10 +295,24 @@ async def with_lease(provider_key: str, action, *, max_wait: float = 30.0):
                 {task, watcher}, return_when=asyncio.FIRST_COMPLETED
             )
             if watcher in done and task not in done:
-                task.cancel()
-                raise LeaseLostError(health.reason or "Provider lease lost during transmission")
+                # The lease went unhealthy while the request was in flight.
+                # Cancel local transmission here; the finally block awaits it
+                # before the slot is released. Cancelling an outbound HTTP
+                # request stops only our local transmission - it does NOT
+                # confirm the remote provider stopped processing it - so the
+                # reported error must say exactly that.
+                raise LeaseLostError(
+                    f"{health.reason or 'Provider lease lost during transmission'}: "
+                    "local provider transmission was cancelled; "
+                    "remote processing is not confirmed stopped"
+                )
             return await task
         finally:
+            # Runs on normal completion, lease loss and cancellation of the
+            # owning task alike. Cancel and AWAIT both children so local
+            # provider work and the health watcher have actually finished
+            # before provider_slot's finally releases the reservation.
             watcher.cancel()
             if not task.done():
                 task.cancel()
+            await asyncio.gather(task, watcher, return_exceptions=True)

@@ -8,6 +8,19 @@ the UI can show the evidence next to the claim.
 The graph is rebuilt from the entities each run rather than incremented, which
 is what keeps it correct when an artifact is re-examined or removed. A reviewer's
 confirm/reject decision is preserved across rebuilds.
+
+``RelationshipSupport`` rows are the *active normalized provenance* of an edge:
+exactly one source per row (artifact XOR evidence, enforced by the
+``ck_rel_support_single_source`` CHECK from migration 024). They are reconciled
+from the JSON provenance on every ``rebuild``/``incremental`` run. The source
+foreign keys use ``ON DELETE CASCADE`` (model; migration 026 rebuilds the table)
+so deleting an artifact or evidence removes its support rows instead of nulling
+them. A relationship's status, decision, details and review/audit fields live on
+``EntityRelationship`` and are never nulled or deleted merely because a support
+source disappeared: a reviewed edge that loses all support is kept and flagged
+``unsupported_after_rebuild``/``unsupported_after_artifact_deletion``. No path in
+this module relies on ``ON DELETE SET NULL``, and neither-source or both-source
+rows are never written (nor surfaced by the drill-down).
 """
 from __future__ import annotations
 
@@ -174,6 +187,13 @@ def support_for_relationship(
     provenance blobs. Artifact and evidence rows are left-joined so the UI can
     show names, paths and evidence references next to each link. A relationship
     outside ``case_id`` yields no rows; malformed or unknown ids are harmless.
+
+    Lifecycle: a support row is only as valid as its single source. With the
+    ``ON DELETE CASCADE`` foreign keys from migration 026 a deleted source has
+    already removed its support row, but this read path validates existence and
+    case ownership independently so a dangling row (e.g. a database created with
+    foreign-key enforcement off) can never be presented as a live link. Rows
+    carrying both sources or neither are skipped deterministically as well.
     """
     from app.evidence.models import Evidence
 
@@ -195,6 +215,19 @@ def support_for_relationship(
     ).all()
     result: list[dict[str, Any]] = []
     for support, artifact, evidence in rows:
+        has_artifact = support.artifact_id is not None
+        has_evidence = support.evidence_id is not None
+        # Single-source invariant: both set or neither set is invalid provenance
+        # (migration 024 purges such rows; skip them here regardless).
+        if has_artifact == has_evidence:
+            continue
+        # Validate existence and case ownership of the one referenced source.
+        # CASCADE normally removes these rows on deletion; skipping here keeps
+        # the drill-down correct without relying on foreign-key enforcement.
+        if has_artifact and (artifact is None or artifact.case_id != case_id):
+            continue
+        if has_evidence and (evidence is None or evidence.case_id != case_id):
+            continue
         result.append({
             "support_id": support.id,
             "relationship_id": rel_id,
@@ -306,9 +339,12 @@ class RelationshipBuilder:
             stats.removed += 1
 
         self.session.flush()
-        # Remove support rows for relationships deleted above, so a full
-        # maintenance run cannot leave orphaned support even when SQLite
-        # foreign-key enforcement is disabled.
+        # Only still-pending edges are deleted above; a reviewed relationship is
+        # kept with its decision, details and audit trail and merely flagged as
+        # unsupported. Remove support rows for the deleted edges explicitly so a
+        # full maintenance run cannot leave orphaned support even when SQLite
+        # foreign-key enforcement is disabled (the model/migration-026 default
+        # is ON DELETE CASCADE, never SET NULL).
         for batch in _batched(removed_rel_ids):
             self.session.execute(
                 delete(RelationshipSupport).where(
@@ -318,16 +354,25 @@ class RelationshipBuilder:
         if removed_rel_ids:
             self.session.flush()
         # Full maintenance backfill of support rows (explicit reconstruction).
+        # This also drops stale source references on relationships that were
+        # kept: _desired_support validates existence/case ownership, so a
+        # deleted artifact/evidence never becomes a NULL placeholder and the
+        # reviewed decision remains intact.
         self.populate_support_full()
         return stats
 
     def _desired_support(self, rel: EntityRelationship) -> tuple[set[int], set[int]]:
         """Return live (artifact_ids, evidence_ids) referenced by a relationship.
 
-        Malformed stored JSON is a data-integrity error and raises. References to
-        artifacts/evidence that no longer exist or left the case are expected
-        after a deletion: they are dropped instead of being re-inserted into the
-        authoritative support table, so reconciliation removes the stale links.
+        Malformed stored JSON (including a non-list root) is a data-integrity
+        error and raises deterministically. References to artifacts/evidence
+        that no longer exist or left the case are expected after a deletion:
+        they are dropped here instead of being re-inserted into the authoritative
+        support table, so reconciliation removes the stale links. This is the
+        application-level counterpart of the ``ON DELETE CASCADE`` source
+        foreign keys (migration 026); it never mutates the relationship's
+        decision, details or review/audit fields and never substitutes a NULL
+        source for a deleted one.
         """
         from app.evidence.models import Evidence
 
@@ -339,6 +384,14 @@ class RelationshipBuilder:
             evidence_ids = json.loads(rel.evidence_ids_json or "[]")
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Invalid evidence_ids_json for relationship {rel.id}") from exc
+        if not isinstance(artifact_ids, list):
+            raise ValueError(
+                f"Invalid artifact_ids_json for relationship {rel.id}: expected a list"
+            )
+        if not isinstance(evidence_ids, list):
+            raise ValueError(
+                f"Invalid evidence_ids_json for relationship {rel.id}: expected a list"
+            )
 
         wanted_artifacts: set[int] = set()
         for aid in artifact_ids:
@@ -381,6 +434,16 @@ class RelationshipBuilder:
         Inserts missing references, removes obsolete references for those
         relationships only, and leaves all unrelated support untouched.
         Errors propagate so the caller can roll back the transaction.
+
+        Lifecycle: every inserted row carries exactly one source (artifact XOR
+        evidence), so the ``ck_rel_support_single_source`` CHECK (migration 024)
+        is never violated and no row is written with a NULL placeholder. Case
+        ownership and existence of every reference are validated by
+        ``_desired_support`` before insertion; stale references are skipped
+        deterministically, not re-added. Deleting a source is left to the
+        ``ON DELETE CASCADE`` foreign keys (migration 026); this method never
+        relies on ``ON DELETE SET NULL`` and never changes a relationship's
+        status, decision, details or review/audit fields.
         """
         rel_ids: set[int] = set()
         for raw in relationship_ids:
@@ -418,8 +481,36 @@ class RelationshipBuilder:
                     RelationshipSupport.relationship_id.in_(batch)
                 )
             ).scalars().all())
-        existing_artifact = {(row.relationship_id, row.artifact_id) for row in existing if row.artifact_id is not None}
-        existing_evidence = {(row.relationship_id, row.evidence_id) for row in existing if row.evidence_id is not None}
+        # Self-heal the single-source invariant for the affected relationships:
+        # a row with both sources or neither cannot be valid provenance (migration
+        # 024 purges it at the schema level). Exclude such rows from the diff and
+        # delete them by primary key so a still-live reference is re-inserted as a
+        # proper one-source row rather than mistaken for existing support.
+        valid_existing: list[RelationshipSupport] = []
+        invalid_ids: set[int] = set()
+        for row in existing:
+            has_artifact = row.artifact_id is not None
+            has_evidence = row.evidence_id is not None
+            if has_artifact == has_evidence:
+                if row.id is not None:
+                    invalid_ids.add(row.id)
+                continue
+            valid_existing.append(row)
+        for batch in _batched(sorted(invalid_ids)):
+            self.session.execute(
+                delete(RelationshipSupport).where(
+                    RelationshipSupport.id.in_(batch)
+                )
+            )
+
+        existing_artifact = {
+            (row.relationship_id, row.artifact_id)
+            for row in valid_existing if row.artifact_id is not None
+        }
+        existing_evidence = {
+            (row.relationship_id, row.evidence_id)
+            for row in valid_existing if row.evidence_id is not None
+        }
 
         desired_artifact: set[tuple[int, int]] = set()
         desired_evidence: set[tuple[int, int]] = set()
@@ -443,6 +534,9 @@ class RelationshipBuilder:
                 RelationshipSupport.relationship_id == rel_id,
                 RelationshipSupport.evidence_id == eid,
             ))
+        # Each new row sets exactly one source; the other stays NULL by design.
+        # No SET NULL fallback exists: when an artifact/evidence is later deleted
+        # the ON DELETE CASCADE foreign key (migration 026) removes the row.
         for rel_id, aid in sorted(to_add_artifact):
             self.session.add(RelationshipSupport(relationship_id=rel_id, artifact_id=aid))
         for rel_id, eid in sorted(to_add_evidence):
@@ -451,7 +545,14 @@ class RelationshipBuilder:
         return len(to_add_artifact) + len(to_add_evidence)
 
     def populate_support_full(self) -> int:
-        """Maintenance/backfill only: rebuild all support rows for the case."""
+        """Maintenance/backfill only: rebuild all support rows for the case.
+
+        Case-scoped and idempotent: it delegates to
+        ``reconcile_support_incremental`` for every relationship in the case, so
+        reviewed relationships keep their decision/details while stale links
+        are removed and missing ones restored. All IN lists stay within the
+        400-parameter batch limit inside that reconciler.
+        """
         rels = list(self.session.execute(
             select(EntityRelationship).where(EntityRelationship.case_id == self.case_id)
         ).scalars().all())
@@ -525,8 +626,14 @@ class RelationshipBuilder:
         support_rel_ids: set[int] = set()
         for batch in _batched(affected):
             support_rel_ids.update(self.session.execute(
-                select(RelationshipSupport.relationship_id).where(
-                    RelationshipSupport.artifact_id.in_(batch)
+                select(RelationshipSupport.relationship_id)
+                .join(
+                    EntityRelationship,
+                    RelationshipSupport.relationship_id == EntityRelationship.id,
+                )
+                .where(
+                    EntityRelationship.case_id == self.case_id,
+                    RelationshipSupport.artifact_id.in_(batch),
                 )
             ).scalars().all())
         # The falsy seed keeps the OR valid when no value or support was found.
@@ -620,9 +727,12 @@ class RelationshipBuilder:
             if row.id is not None:
                 affected_rel_ids.add(row.id)
 
-        # Remove support rows for relationships deleted above. The DB-level
-        # ON DELETE CASCADE normally handles this, but an explicit delete keeps
-        # support consistent even when SQLite foreign-key enforcement is off.
+        # Only pending edges are deleted above; reviewed edges keep their
+        # decision, details and audit trail and are reconciled below instead.
+        # Remove support rows for the deleted relationships explicitly: the
+        # model/migration-026 FK is ON DELETE CASCADE (never SET NULL), but an
+        # explicit delete keeps support consistent even when SQLite foreign-key
+        # enforcement is disabled.
         for batch in _batched(removed_rel_ids):
             self.session.execute(
                 delete(RelationshipSupport).where(
@@ -632,7 +742,9 @@ class RelationshipBuilder:
         if removed_rel_ids:
             self.session.flush()
 
-        # Reconcile support rows only for the affected relationships. Errors
+        # Reconcile support rows only for the affected relationships: inserts
+        # are single-source and case-validated by _desired_support, stale source
+        # references are skipped, and reviewed edges are preserved. Errors
         # propagate to the caller so the transaction can be rolled back. The
         # caller owns the transaction: nothing is committed here.
         self.reconcile_support_incremental(affected_rel_ids)

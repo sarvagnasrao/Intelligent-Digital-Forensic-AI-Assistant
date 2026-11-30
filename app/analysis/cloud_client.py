@@ -149,6 +149,13 @@ async def submit_passage(
         504: "Cloud evidence analysis timed out.",
     }
     if response.status_code != 200:
+        if response.status_code == 503:
+            try:
+                detail = str(response.json().get("detail") or "")
+            except (ValueError, TypeError):
+                detail = ""
+            if "lease" in detail.casefold():
+                raise CloudAnalysisError(f"Cloud request stopped: {detail}")
         raise CloudAnalysisError(failures.get(response.status_code, "Cloud evidence analysis failed."))
 
     try:

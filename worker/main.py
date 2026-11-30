@@ -755,6 +755,65 @@ def _load_cloud_evidence_config(
     return CloudProviderConfig(endpoint, _provider_key(raw_key, endpoint))
 
 
+def _verify_purpose_cloud_consent(
+    case_id: int,
+    purpose: str,
+    *,
+    connection_id: str,
+    endpoint: str,
+    model: str,
+    provider: str = "openai",
+) -> None:
+    """Verify purpose-scoped, destination-scoped consent before egress.
+
+    Reads the application database directly, so revocation takes effect on the
+    next request. If the purpose-consent table has not been migrated yet, chat
+    and evidence fall back to the legacy case consent; planning and embeddings
+    fail closed because no legacy equivalent exists.
+    """
+    from app.analysis.cloud_consent import destination_scope
+
+    scope = destination_scope(purpose, provider, connection_id, endpoint, model)
+    if not EVIDENCE_DB_PATH:
+        raise ConsentError("no application database is configured")
+    try:
+        connection = sqlite3.connect(
+            f"{Path(EVIDENCE_DB_PATH).resolve().as_uri()}?mode=ro",
+            uri=True, timeout=5.0,
+        )
+        connection.row_factory = sqlite3.Row
+        table = connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='cloud_destination_consents'"
+        ).fetchone()
+        if table is not None:
+            row = connection.execute(
+                "SELECT c.id FROM cloud_destination_consents c "
+                "JOIN users u ON u.id = c.authorized_by_id "
+                "JOIN cases ca ON ca.id = c.case_id "
+                "WHERE c.case_id = ? AND c.purpose = ? AND c.scope_hash = ? "
+                "AND c.revoked_at IS NULL AND u.is_active = 1 "
+                "AND ca.archived_at IS NULL AND lower(ca.status) != 'closed'",
+                (case_id, purpose, scope),
+            ).fetchone()
+            if row is not None:
+                return
+            raise ConsentError(
+                f"no active {purpose} consent for this cloud destination"
+            )
+    except sqlite3.Error as exc:
+        raise ConsentError("application database is unavailable") from exc
+    finally:
+        try:
+            connection.close()
+        except Exception:
+            pass
+    if purpose in ("chat", "evidence"):
+        _verify_cloud_consent(case_id)
+        return
+    raise ConsentError(f"{purpose} cloud consent requires migration 027")
+
+
 def _verify_cloud_consent(case_id: int, *, evidence_scope: str | None = None) -> None:
     """Read and verify the case's consent flag in the read-only app database.
 
@@ -3078,6 +3137,10 @@ async def generate(request: GenerateRequest):
     if provider not in ("ollama", "openai"):
         raise HTTPException(status_code=400, detail="Unsupported AI provider")
     cloud: CloudProviderConfig | None = None
+    chat_connection_id = request.case_chat_connection_id or "default"
+    request_purpose = (
+        "planning" if str(request.mode or "").strip().casefold() == "raw" else "chat"
+    )
     if provider == "openai":
         try:
             _verify_cloud_consent(request.case_id)
@@ -3092,6 +3155,14 @@ async def generate(request: GenerateRequest):
                 )
         except ProviderConfigError as exc:
             raise _deny_cloud(str(exc), _CONFIG_DENIAL) from exc
+        try:
+            _verify_purpose_cloud_consent(
+                request.case_id, request_purpose,
+                connection_id=chat_connection_id,
+                endpoint=cloud.base_url, model=request.model or "",
+            )
+        except ConsentError as exc:
+            raise _deny_cloud(str(exc)) from exc
 
     started = time.perf_counter()
     try:
@@ -3331,15 +3402,24 @@ Additional grounding requirements:
         # ever written to a log record or returned to the caller.
         logger.info("AI provider selected: %s", "cloud" if cloud else "local")
         if cloud is not None:
-            answer = await call_openai_compatible(
-                prompt,
-                model=request.model,
-                api_base_url=cloud.base_url,
-                api_key=cloud.api_key,
-                temperature=request.temperature,
-                max_tokens=num_predict,
-                timeout_seconds=request.timeout_seconds,
-            )
+            async def cloud_chat_action():
+                return await call_openai_compatible(
+                    prompt,
+                    model=request.model,
+                    api_base_url=cloud.base_url,
+                    api_key=cloud.api_key,
+                    temperature=request.temperature,
+                    max_tokens=num_predict,
+                    timeout_seconds=request.timeout_seconds,
+                )
+
+            from app.analysis.provider_budget import LeaseLostError, with_lease
+
+            try:
+                # The worker is the only authoritative provider-budget holder.
+                answer = await with_lease(f"cloud:{chat_connection_id}", cloud_chat_action)
+            except LeaseLostError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from None
         else:
             answer = await call_ollama(
                 prompt,

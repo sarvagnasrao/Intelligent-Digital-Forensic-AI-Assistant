@@ -2,15 +2,44 @@
 
 The FastAPI worker is the single authoritative reservation point for each
 provider request: ``with_lease()`` acquires a slot before transmission and
-cancels the request when the lease is no longer healthy. The desktop only
-applies process-local concurrency and pacing (``cloud_scheduler``); it never
-reserves a slot here. One provider request therefore consumes exactly one
-cross-process lease and is never double-counted. Reservations are atomic
-(BEGIN IMMEDIATE) and expire automatically after a crash.
+cancels the request when the lease is no longer healthy. Reservations are
+atomic (BEGIN IMMEDIATE) and expire automatically after a crash. The desktop
+analysis queue applies only process-local pacing/concurrency
+(``cloud_scheduler``); cloud embeddings and the worker use ``with_lease()``
+through this same shared-database coordinator.
+
+Every incoming key is normalised to one canonical provider-account key before
+it reaches the reservation table, so all callers that bill the same provider
+account share ONE budget:
+
+* case chat (worker ``/generate``, ``cloud:<case_chat_connection_id>``),
+* investigation planning (worker ``/generate`` raw mode, same connection), and
+* cloud evidence analysis (worker ``/analysis/cloud-passage``,
+  ``cloud:<analysis.cloud_connection_id>``)
+
+  all resolve through the saved ``chat_connections`` entry: provider + normalised
+  base URL + connection id. Selecting the same saved connection therefore
+  shares a budget; two different saved connections (different API keys) keep
+  separate budgets even at the same base URL.
+
+* cloud embeddings (``app/ai/embeddings.py``) uses the global
+  ``ollama.cloud_base_url``/``cloud_api_key`` pair, which is the legacy "cloud"
+  connection. Its synthesised ``cloud:embedding:<endpoint-hash>`` key is mapped
+  to that legacy connection when the endpoint matches, so embeddings and chat
+  on the same account cannot oversubscribe it. An unrecognised key is still
+  given a stable, bounded canonical identity - never an unlimited path.
+
+Reservation coordination failures fail closed with
+``ReservationUnavailableError`` (a ``LeaseLostError`` subclass, so the worker
+returns a clear 503 instead of transmitting). If the budget is genuinely full,
+callers wait only up to ``max_wait`` and then receive ``ReservationTimeoutError``
+(also a ``LeaseLostError``), never an unrestricted request path.
 """
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import sqlite3
 import time
 import uuid
@@ -18,10 +47,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from app.config import get_config
 
 _RESERVATION_TTL_SECONDS = 120
+_LEGACY_CLOUD_CONNECTION_ID = "cloud"  # matches settings_page.LEGACY_CLOUD_CONNECTION_ID
+_EMBEDDING_PREFIX = "embedding:"
 
 
 class LeaseLostError(RuntimeError):
@@ -31,6 +63,19 @@ class LeaseLostError(RuntimeError):
     is not confirmation that the remote provider stopped processing that
     request, so callers must preserve that distinction in what they report.
     """
+
+
+class ReservationUnavailableError(LeaseLostError):
+    """The shared reservation coordinator could not be used; no request was sent.
+
+    Subclasses ``LeaseLostError`` so the worker's existing lease-loss handler
+    turns it into an explicit 503 denial. It never becomes permission to issue
+    an unrestricted request.
+    """
+
+
+class ReservationTimeoutError(LeaseLostError):
+    """The canonical account budget stayed full for the whole wait window."""
 
 
 @dataclass
@@ -72,36 +117,138 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _normalize_endpoint(endpoint: str) -> str:
+    """Canonical endpoint identity: scheme, host, port and trailing-slash free path.
+
+    No credential is part of the key; only the network destination is. A bad
+    or partial URL still gets a stable, lower-cased identity rather than an
+    exception, because a malformed configured endpoint must not disable the
+    budget coordinator.
+    """
+    value = str(endpoint or "").strip().rstrip("/")
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(value)
+        if not parsed.scheme or not parsed.hostname:
+            return value.casefold()
+        port = f":{parsed.port}" if parsed.port is not None else ""
+        path = parsed.path.rstrip("/")
+        return f"{parsed.scheme.casefold()}://{parsed.hostname.casefold()}{port}{path}".casefold()
+    except ValueError:
+        return value.casefold()
+
+
+def provider_account_key(
+    provider: str, endpoint: str, account_hint: str | None = None
+) -> str:
+    """Canonical cross-process budget key for one provider account.
+
+    Identity is the provider plus the normalised endpoint. ``account_hint`` is
+    the explicit saved connection id: it is included so two connections with
+    different API keys at the same endpoint keep separate budgets. Callers on
+    the *same* account must pass the same hint (or no hint at all); that is how
+    chat, evidence and embeddings converge on one key. The digest keeps any
+    endpoint text out of the shared database column and logs.
+    """
+    identity = [
+        str(provider or "").strip().casefold(),
+        _normalize_endpoint(endpoint),
+        str(account_hint).strip() if account_hint else "",
+    ]
+    encoded = json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return f"acct:{hashlib.sha256(encoded).hexdigest()[:32]}"
+
+
+def _saved_connections():
+    try:
+        return list(get_config().ollama.chat_connections or [])
+    except Exception:
+        return []
+
+
+def _canonical_budget_key(provider_key: str) -> str:
+    """Map any producer's key to the canonical provider-account key.
+
+    Accepts the historical ``cloud:<connection_id>`` keys used by the worker
+    and by cloud embeddings, and keeps unknown producers on a stable bounded
+    key. Never returns an "unlimited" sentinel.
+    """
+    raw = str(provider_key or "").strip()
+    if not raw.startswith("cloud:"):
+        return provider_account_key("", "", raw)
+    connection_id = raw.split(":", 1)[1].strip()
+    connections = _saved_connections()
+    if connection_id.startswith(_EMBEDDING_PREFIX):
+        digest = connection_id[len(_EMBEDDING_PREFIX):]
+        endpoint = str(get_config().ollama.cloud_base_url or "").strip().rstrip("/")
+        if digest == hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:16]:
+            # Cloud embeddings use the global cloud endpoint/key, i.e. the
+            # legacy "cloud" connection. Prefer that connection's identity so
+            # embeddings and chat on one account share the same budget.
+            legacy = next((item for item in connections if item.id == _LEGACY_CLOUD_CONNECTION_ID), None)
+            if legacy is not None:
+                return provider_account_key(legacy.provider, legacy.base_url, legacy.id)
+            return provider_account_key("openai", endpoint, _LEGACY_CLOUD_CONNECTION_ID)
+        return provider_account_key("openai", "", connection_id)
+    for connection in connections:
+        if connection.id == connection_id:
+            return provider_account_key(connection.provider, connection.base_url, connection.id)
+    # Unknown connection (e.g. the legacy "default" fallback): isolated but
+    # still strictly bounded by the same reservation table.
+    return provider_account_key("", "", connection_id)
+
+
 def reserve_slot(provider_key: str, limit: int, ttl_seconds: int = _RESERVATION_TTL_SECONDS) -> str | None:
-    """Atomically reserve one provider slot. Returns an owner token, or None."""
+    """Atomically reserve one slot. Returns an owner token, or None if full.
+
+    Coordination failures (missing database/table, lock or I/O error) raise
+    ``ReservationUnavailableError`` so callers fail closed; None means only
+    that the canonical account budget is genuinely at its limit.
+    """
     path = _database_path()
     if path is None or not path.exists():
-        return None
+        raise ReservationUnavailableError(
+            "Cloud slot reservation lease database is unavailable; apply migration 020"
+        )
+    canonical = _canonical_budget_key(provider_key)
     owner = uuid.uuid4().hex
     expires = (_now() + timedelta(seconds=ttl_seconds)).isoformat()
     try:
         conn = sqlite3.connect(str(path), timeout=10.0)
+    except sqlite3.Error as exc:
+        raise ReservationUnavailableError(
+            "Cloud slot reservation lease database could not be opened"
+        ) from exc
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        # Purge expired reservations before counting this account's slots.
+        conn.execute(
+            "DELETE FROM cloud_slot_reservations WHERE expires_at < ?", (_now().isoformat(),)
+        )
+        count = conn.execute(
+            "SELECT COUNT(*) FROM cloud_slot_reservations WHERE provider_key = ?",
+            (canonical,),
+        ).fetchone()[0]
+        if count >= max(1, limit):
+            conn.rollback()
+            return None
+        conn.execute(
+            "INSERT INTO cloud_slot_reservations(provider_key, owner_id, expires_at) VALUES (?, ?, ?)",
+            (canonical, owner, expires),
+        )
+        conn.commit()
+        return owner
+    except sqlite3.Error as exc:
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            # Purge expired reservations.
-            conn.execute("DELETE FROM cloud_slot_reservations WHERE expires_at < ?", (_now().isoformat(),))
-            count = conn.execute(
-                "SELECT COUNT(*) FROM cloud_slot_reservations WHERE provider_key = ?",
-                (provider_key,),
-            ).fetchone()[0]
-            if count >= limit:
-                conn.rollback()
-                return None
-            conn.execute(
-                "INSERT INTO cloud_slot_reservations(provider_key, owner_id, expires_at) VALUES (?, ?, ?)",
-                (provider_key, owner, expires),
-            )
-            conn.commit()
-            return owner
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return None
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+        raise ReservationUnavailableError(
+            "Cloud slot reservation lease table is unavailable; apply migration 020"
+        ) from exc
+    finally:
+        conn.close()
 
 
 def release_slot(owner: str) -> None:
@@ -165,15 +312,17 @@ def lease_exists(owner: str) -> bool:
 
 
 def active_count(provider_key: str) -> int:
+    """Count unexpired slots for the canonical account key (diagnostics only)."""
     path = _database_path()
     if path is None or not path.exists():
         return 0
+    canonical = _canonical_budget_key(provider_key)
     try:
         conn = sqlite3.connect(str(path), timeout=5.0)
         try:
             return conn.execute(
                 "SELECT COUNT(*) FROM cloud_slot_reservations WHERE provider_key = ? AND expires_at >= ?",
-                (provider_key, _now().isoformat()),
+                (canonical, _now().isoformat()),
             ).fetchone()[0]
         finally:
             conn.close()
@@ -208,7 +357,9 @@ async def provider_slot(
     ``health`` is shared with the owning request: if renewal fails, ownership is
     lost, the lease expires or the shared database disappears, it is marked
     unhealthy and its event is set so an in-flight request can stop instead of
-    transmitting under an unverified lease.
+    transmitting under an unverified lease. ``reserve_slot`` now fails closed
+    with ``ReservationUnavailableError`` on coordination errors; only a genuine
+    full budget is retried up to ``max_wait``.
     """
     limit = max(1, min(int(get_config().analysis.cloud_max_concurrency or 2), 8))
     deadline = time.monotonic() + max_wait
@@ -217,17 +368,15 @@ async def provider_slot(
     health = health or LeaseHealth()
     try:
         while True:
+            # Propagates ReservationUnavailableError immediately: a broken
+            # coordinator must never degrade into an unlimited request path.
             owner = reserve_slot(provider_key, limit)
             if owner is not None:
                 break
-            # If the table is missing, reserve_slot returns None and active_count
-            # is 0 — detect this and raise an actionable error.
-            if active_count(provider_key) == 0 and not _table_exists():
-                raise RuntimeError(
-                    "Cloud slot reservation table is unavailable; apply migration 020"
-                )
             if time.monotonic() >= deadline:
-                raise TimeoutError("Provider request budget exhausted")
+                raise ReservationTimeoutError(
+                    "Provider request lease budget exhausted; no reservation became available"
+                )
             await asyncio.sleep(0.25)
         # Start lease renewal background task.
         async def _renew():

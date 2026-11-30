@@ -24,13 +24,14 @@ def authorize_destination(
     model: str,
     required: bool = False,
 ) -> bool:
-    """Check the full destination-scoped disclosure contract for one case.
+    """LEGACY ONLY: read the pre-027 case-level consent flag.
 
-    This is the shared contract for every cloud path that transmits case data
-    (passage analysis, chat and embeddings). It verifies an active case, an
-    active authorizing user, explicit consent and an exact match of the
-    connection/endpoint/model destination scope. The caller is responsible for
-    validating the provider and the endpoint transport before calling here.
+    Kept for display and migration compatibility; production authorization
+    decisions must use ``app.analysis.cloud_consent.authorize`` with an exact
+    purpose and destination (migration 027 is authoritative). No production
+    path may call this function to permit an egress: a legacy flag cannot
+    express a purpose-specific revocation. The caller is responsible for
+    validating the provider and endpoint transport independently.
     """
     from sqlalchemy import select
 

@@ -207,6 +207,22 @@ async def review_next(session, case_id: int, user_id: int, interrupted) -> int:
             session.commit()
             if interrupted():
                 return REVIEW_INTERVAL
+            # Lead generation discloses the same two passages as evidence
+            # analysis, so it needs the exact purpose="evidence" consent too.
+            # Check it immediately before transmission: a revocation since the
+            # run began must stop this call, not merely discard its reply later.
+            from app.analysis.cloud_consent import authorize
+
+            if not authorize(
+                session,
+                case_id,
+                "evidence",
+                provider=selection["provider"],
+                connection_id=selection["connection_id"],
+                endpoint=selection["endpoint"],
+                model=selection["model"],
+            ):
+                return REVIEW_INTERVAL
             submitted = True
             try:
                 reply = await submit_passage(get_config(), case_id=case_id, selection=selection,

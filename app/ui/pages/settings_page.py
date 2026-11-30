@@ -158,7 +158,27 @@ def consent_destination_from_config(config, purpose: str) -> dict | None:
             "endpoint": selection["endpoint"],
             "model": selection["model"],
         }
-    if purpose in ("chat", "planning"):
+    if purpose == "planning":
+        from app.ai.investigation_agent import planning_consent_scope
+
+        saved = getattr(ollama, "case_chat_connection_id", None)
+        connection = next(
+            (item for item in ollama.chat_connections or [] if item.id == saved), None
+        )
+        provider = connection.provider if connection is not None else getattr(ollama, "provider", "ollama")
+        connection_id, endpoint = planning_consent_scope(
+            worker_url=config.worker.url,
+            provider=provider,
+            connection_id=saved,
+        )
+        model = (getattr(ollama, "case_chat_model", "") or "").strip() or getattr(ollama, "model", "phi3:mini")
+        return {
+            "provider": provider,
+            "connection_id": connection_id,
+            "endpoint": endpoint,
+            "model": model,
+        }
+    if purpose == "chat":
         saved = getattr(ollama, "case_chat_connection_id", None)
         connection = next(
             (item for item in ollama.chat_connections or [] if item.id == saved), None
@@ -1815,9 +1835,11 @@ class SettingsPage(ResponsivePage):
         grid.addWidget(session, 2, 0, 1, 2)
 
         privacy = QLabel(
-            "Case data stays local by default. Cloud chat and cloud embeddings "
-            "are opt-in: when enabled, prompts and case text go to the configured "
-            "provider, and its API key is encrypted for this Windows account."
+            "Case data stays local unless a cloud destination is explicitly "
+            "authorized for a purpose. The provider and model settings below "
+            "only choose destinations; they do not grant disclosure. Cloud chat "
+            "and cloud embeddings require case-scoped consent for the exact "
+            "destination, granted or revoked in the authorizations below."
         )
         privacy.setProperty("sectionHint", True)
         privacy.setWordWrap(True)

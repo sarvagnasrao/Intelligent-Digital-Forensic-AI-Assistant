@@ -1407,6 +1407,20 @@ final_sprint_reconciliation:
     database, offline map assets, local transcription model]
   owner_decisions: [data-folder authority D:\\IDFA vs E:\\IDFA_Data, runtime
     verification authorization]
+implementation_freeze:
+  date: '2026-11-30'
+  decision: 'Implementation frozen after purpose-scoped consent unification and
+    canonical provider-budget integration. No further feature development is
+    authorized in this phase.'
+  consent_transition: 'Migration 027 is authoritative. Legacy case-level consent
+    is not accepted by any authorization decision; investigators must explicitly
+    grant each purpose/destination in Settings. Legacy flags are display-only.'
+  provider_budget: 'One canonical provider-account key per outbound request;
+    chat, evidence, embeddings and planning share the account budget when they
+    use the same saved connection/endpoint. Coordination failure denies rather
+    than falling back to unrestricted requests.'
+  remaining: 'External optional dependencies, owner decisions and
+    verification-gated acceptance only. No P0 source defect remains open.'
 approved_deferrals: []
 scope_decisions_path: docs/DECISIONS.md
 reporting_protocol: AGENTS_STRICT_REPORTING.md

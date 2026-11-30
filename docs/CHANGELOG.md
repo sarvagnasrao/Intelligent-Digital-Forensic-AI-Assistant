@@ -1,5 +1,23 @@
 # IDFA Changelog
 
+## Final consent integration and implementation freeze (2026-11-30)
+
+- Migration 027 consent contract is authoritative for chat, evidence,
+  embeddings and planning; legacy case flags are display-only and no longer
+  accepted by any authorization decision.
+- Desktop evidence selection (`authorized_selection`), cloud lead generation,
+  embedding indexing/query and model-directed planning all use exact
+  purpose-scoped consent; revocation is enforced immediately before provider
+  transmission inside the provider lease.
+- Worker `/analysis/cloud-passage` and `/generate` no longer use legacy consent
+  or an unrestricted semaphore fallback; purpose checks run after lease
+  acquisition and immediately before egress.
+- Planning consent now uses the worker-route destination resolver shared by
+  Settings and AI Analysis; one canonical provider-account budget covers chat,
+  evidence, embeddings and planning.
+- Implementation freeze recorded in PROJECT_STATE.yaml and docs/DECISIONS.md;
+  55 canonical tasks reconciled, no P0 source defect remains open.
+
 ## Release-blocker closure (2026-11-30)
 
 - Artifact deletion now batches every ID list in 400-parameter slices; no ID

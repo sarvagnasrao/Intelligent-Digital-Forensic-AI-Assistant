@@ -207,17 +207,8 @@ def authorize(
     )
     if row is not None:
         return True
-    # Legacy compatibility: chat/evidence consent stored on the case.
-    if purpose in LEGACY_PURPOSES and case.cloud_ai_consent_at is not None:
-        from app.analysis.cloud_authorization import cloud_evidence_scope
-
-        legacy_scope = cloud_evidence_scope({
-            "connection_id": connection_id,
-            "endpoint": endpoint,
-            "model": model,
-        })
-        if case.cloud_evidence_scope == legacy_scope:
-            authorizer = session.get(User, case.cloud_ai_consent_by_id)
-            if authorizer is not None and authorizer.is_active:
-                return True
+    # Migration 027 is authoritative. A legacy case flag is never accepted as
+    # an implicit grant: doing so would bypass an explicit purpose/destination
+    # revocation in the new table. The investigator must grant the exact
+    # purpose/destination again in Settings (see docs/DECISIONS.md transition).
     return False

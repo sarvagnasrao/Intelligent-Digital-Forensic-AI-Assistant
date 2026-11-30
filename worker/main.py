@@ -808,9 +808,6 @@ def _verify_purpose_cloud_consent(
             connection.close()
         except Exception:
             pass
-    if purpose in ("chat", "evidence"):
-        _verify_cloud_consent(case_id)
-        return
     raise ConsentError(f"{purpose} cloud consent requires migration 027")
 
 
@@ -3101,12 +3098,14 @@ async def analyze_cloud_passage(request: Request):
             )
         except (ProviderConfigError, ValueError, OSError):
             raise HTTPException(status_code=409, detail="Cloud evidence analysis selection unavailable") from None
-        scope = hashlib.sha256(json.dumps(
-            [passage.connection_id, provider.base_url, passage.model],
-            ensure_ascii=False, separators=(",", ":"),
-        ).encode("utf-8")).hexdigest()
+        # Migration 027 is authoritative: exact purpose/destination consent is
+        # checked inside the lease, immediately before transmission.
         try:
-            _verify_cloud_consent(passage.case_id, evidence_scope=scope)
+            _verify_purpose_cloud_consent(
+                passage.case_id, "evidence", provider="openai",
+                connection_id=passage.connection_id,
+                endpoint=provider.base_url, model=passage.model,
+            )
         except ConsentError as exc:
             raise _deny_cloud(str(exc)) from None
 
@@ -3115,15 +3114,12 @@ async def analyze_cloud_passage(request: Request):
             model=passage.model, passage_id=passage.passage_id, text=passage.text, task=passage.task,
         )
 
-    try:
-        from app.analysis.provider_budget import LeaseLostError, with_lease
+    from app.analysis.provider_budget import LeaseLostError, with_lease
 
+    try:
         reply = await with_lease(f"cloud:{passage.connection_id}", action)
     except LeaseLostError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
-    except ImportError:
-        async with _cloud_passage_slot():
-            reply = await action()
     return {"reply": reply}
 
 
@@ -3143,10 +3139,6 @@ async def generate(request: GenerateRequest):
     )
     if provider == "openai":
         try:
-            _verify_cloud_consent(request.case_id)
-        except ConsentError as exc:
-            raise _deny_cloud(str(exc)) from exc
-        try:
             if request.case_chat_connection_id is None:
                 cloud = _load_cloud_provider_config()
             else:
@@ -3155,14 +3147,6 @@ async def generate(request: GenerateRequest):
                 )
         except ProviderConfigError as exc:
             raise _deny_cloud(str(exc), _CONFIG_DENIAL) from exc
-        try:
-            _verify_purpose_cloud_consent(
-                request.case_id, request_purpose,
-                connection_id=chat_connection_id,
-                endpoint=cloud.base_url, model=request.model or "",
-            )
-        except ConsentError as exc:
-            raise _deny_cloud(str(exc)) from exc
 
     started = time.perf_counter()
     try:
@@ -3403,6 +3387,17 @@ Additional grounding requirements:
         logger.info("AI provider selected: %s", "cloud" if cloud else "local")
         if cloud is not None:
             async def cloud_chat_action():
+                # Fresh, purpose-scoped check after the lease is held and
+                # immediately before transmission, so a revocation in the
+                # enqueue/lease window cannot reach the provider.
+                try:
+                    _verify_purpose_cloud_consent(
+                        request.case_id, request_purpose,
+                        connection_id=chat_connection_id,
+                        endpoint=cloud.base_url, model=request.model or "",
+                    )
+                except ConsentError as exc:
+                    raise _deny_cloud(str(exc)) from None
                 return await call_openai_compatible(
                     prompt,
                     model=request.model,

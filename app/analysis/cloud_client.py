@@ -59,7 +59,12 @@ def snapshot_cloud_selection(config: Config) -> dict | None:
         or not (parsed.scheme == "https" or (parsed.scheme == "http" and host in _LOOPBACK))
     ):
         raise CloudAnalysisError("The cloud evidence analysis endpoint is invalid.")
+    # The provider is part of the validated selection because migration 027's
+    # consent scope includes it. ``connection.provider`` is checked above, so
+    # carrying it forward keeps a single validated source of truth for every
+    # authorization check without weakening the endpoint/model validation.
     return {
+        "provider": connection.provider,
         "connection_id": connection.id,
         "connection_name": connection.name,
         "endpoint": endpoint,

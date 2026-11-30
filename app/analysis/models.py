@@ -451,17 +451,17 @@ class CloudDestinationConsent(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     case_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("cases.id", ondelete="CASCADE"), nullable=False, index=True
+        Integer, ForeignKey("cases.id", ondelete="CASCADE"), nullable=False
     )
     authorized_by_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
     purpose: Mapped[str] = mapped_column(String(32), nullable=False)  # chat|evidence|embeddings|planning
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     connection_id: Mapped[str] = mapped_column(String(256), nullable=False)
     endpoint: Mapped[str] = mapped_column(String(512), nullable=False)
     model: Mapped[str] = mapped_column(String(512), nullable=False)
-    scope_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    scope_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     consent_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -473,7 +473,9 @@ class CloudDestinationConsent(Base):
     __table_args__ = (
         # No uniqueness across revoked history: re-granting a destination must
         # preserve the earlier consent/revocation as audit history. The service
-        # deduplicates only active rows.
+        # deduplicates only active rows. Names match migration 027 exactly.
+        Index("ix_cloud_consent_case", "case_id"),
+        Index("ix_cloud_consent_actor", "authorized_by_id"),
         Index("ix_cloud_consent_case_purpose", "case_id", "purpose"),
         Index("ix_cloud_consent_scope", "scope_hash"),
     )

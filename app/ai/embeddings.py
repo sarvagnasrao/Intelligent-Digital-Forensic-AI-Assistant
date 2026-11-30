@@ -28,20 +28,89 @@ logger = logging.getLogger(__name__)
 _HTTP_CLIENT: httpx.Client | None = None
 
 
-async def _cloud_embed(config, key, body, timeout):
-    """Send one embedding request under the authoritative provider lease."""
+def _embedding_destination(config) -> dict:
+    """Exact purpose/destination identity for cloud embeddings.
+
+    The same value is used for the consent scope and for the provider lease, so
+    authorizing one destination never authorizes another model or endpoint.
+    """
     import hashlib
 
+    endpoint = config.ollama.cloud_base_url.strip().rstrip("/")
+    model = (config.embeddings.model_id or "").strip() or DEFAULT_MODEL
+    connection_id = "embedding:" + hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:16]
+    return {
+        "provider": "openai",
+        "connection_id": connection_id,
+        "endpoint": endpoint,
+        "model": model,
+    }
+
+
+def cloud_embeddings_authorized(session, case_id: int | None, config=None) -> bool:
+    """True only for an exact, active ``embeddings`` consent for this destination.
+
+    There is no legacy case-flag fallback: migration 027 is authoritative and
+    the embeddings purpose must be granted explicitly. Used for the early
+    pre-flight check in the search service; the authoritative gate that guards
+    actual transmission is repeated inside the provider lease below.
+    """
+    config = config or get_config()
+    if config.embeddings.provider != "openai" or session is None or case_id is None:
+        return False
+    from app.analysis.cloud_consent import authorize
+
+    destination = _embedding_destination(config)
+    try:
+        return authorize(
+            session,
+            case_id,
+            "embeddings",
+            provider=destination["provider"],
+            connection_id=destination["connection_id"],
+            endpoint=destination["endpoint"],
+            model=destination["model"],
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+async def _cloud_embed(config, key, body, timeout, *, session, case_id, destination):
+    """Send one embedding request under the authoritative provider lease.
+
+    The exact purpose/destination consent check is performed INSIDE the leased
+    action, immediately before the HTTP transmission (the same pattern as the
+    worker's ``/analysis/cloud-passage`` route). A revocation after the lease
+    was acquired therefore still blocks egress. A failed check raises: there is
+    no legacy fallback and no silent switch to a local provider.
+    """
     from app.analysis.cloud_scheduler import get_semaphore, pace_request
     from app.analysis.provider_budget import with_lease
 
-    endpoint = config.ollama.cloud_base_url.rstrip("/")
-    connection_id = "embedding:" + hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:16]
-    provider_key = f"cloud:{connection_id}"
+    endpoint = destination["endpoint"]
+    provider_key = f"cloud:{destination['connection_id']}"
 
     async def action():
         async with get_semaphore():
             await pace_request(provider_key)
+            # Re-verify inside the lease, immediately before transmitting, so
+            # a revocation after lease acquisition cannot let text leave the
+            # machine. No text is sent unless authorize() returns True.
+            from app.analysis.cloud_consent import authorize
+
+            if not authorize(
+                session,
+                case_id,
+                "embeddings",
+                provider=destination["provider"],
+                connection_id=destination["connection_id"],
+                endpoint=destination["endpoint"],
+                model=destination["model"],
+            ):
+                raise EmbeddingError(
+                    "Cloud embedding consent was revoked before transmission; "
+                    "no text was sent."
+                )
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
                 return await client.post(
                     f"{endpoint}/embeddings",
@@ -259,9 +328,10 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
                     )
                 from urllib.parse import urlsplit
 
-                from app.analysis.cloud_consent import authorize as authorize_cloud
+                from app.analysis.cloud_consent import authorize
 
-                endpoint = config.ollama.cloud_base_url.strip().rstrip("/")
+                destination = _embedding_destination(config)
+                endpoint = destination["endpoint"]
                 parsed = urlsplit(endpoint)
                 host = parsed.hostname
                 if (
@@ -276,20 +346,20 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
                 # A stable identity for the embedding destination. Authorizing
                 # this exact purpose/scope is required; a chat-model consent
                 # does not implicitly authorize embeddings or a different
-                # model/endpoint. The purpose-scoped service also honours the
-                # legacy case flag for purposes it is allowed to cover, but
-                # "embeddings" must be explicitly granted. No local fallback.
-                connection_id = "embedding:" + hashlib.sha256(
-                    endpoint.encode("utf-8")
-                ).hexdigest()[:16]
-                if not authorize_cloud(
+                # model/endpoint. The legacy case flag is NOT accepted as a
+                # grant (migration 027 is authoritative): "embeddings" must be
+                # explicitly granted. This early check fails fast before a
+                # lease is acquired; the authoritative check is repeated inside
+                # the leased action immediately before transmission. No local
+                # fallback.
+                if not authorize(
                     session,
                     case_id,
                     "embeddings",
-                    provider="openai",
-                    connection_id=connection_id,
+                    provider=destination["provider"],
+                    connection_id=destination["connection_id"],
                     endpoint=endpoint,
-                    model=model,
+                    model=destination["model"],
                 ):
                     raise EmbeddingError(
                         "Cloud embeddings are not authorized for this case and destination. "
@@ -308,7 +378,13 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
                     # Use a dedicated thread to avoid nested event loop issues
                     import concurrent.futures
                     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                        future = pool.submit(asyncio.run, _cloud_embed(config, key, body, timeout))
+                        future = pool.submit(
+                            asyncio.run,
+                            _cloud_embed(
+                                config, key, body, timeout,
+                                session=session, case_id=case_id, destination=destination,
+                            ),
+                        )
                         response = future.result(timeout=timeout + 30)
                 except Exception as exc:
                     raise EmbeddingError(f"Cloud embedding request failed: {exc}") from exc

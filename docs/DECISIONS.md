@@ -145,3 +145,15 @@ artifact or evidence row cannot leave a neither-source row that violates the
 migration 024 CHECK. Investigator decisions, details and audit/custody history
 remain on EntityRelationship and in the audit trail. Migration 026 rebuilds
 the table without rewriting published migrations 022-024.
+
+
+## D-2026-11-30-011 — Implementation freeze and consent transition
+Migration 027 is the sole consent authority. Legacy case-level flags are
+display-only and never imply a purpose/destination grant; no implicit broadening
+occurs. Investigators must explicitly grant chat, evidence, embeddings and
+planning destinations in Settings. Planning consent is bound to the local worker
+route computed by `planning_consent_scope`, not to a cloud chat endpoint.
+Every outbound provider request holds exactly one canonical provider-account
+reservation; coordination failure denies the request. Implementation is frozen:
+further feature work requires a new owner decision. Verification remains
+unauthorized (`testing_authorized: false`).

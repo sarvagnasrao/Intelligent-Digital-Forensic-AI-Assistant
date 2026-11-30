@@ -681,11 +681,16 @@ class StatusCheckWorker(QObject):
     def run(self):
         config = get_config()
         payload: dict = {"case_id": self.case_id}
+        # Consent is authoritative and local; collect it independently so a
+        # failed service/index probe cannot hide a revoked destination.
+        try:
+            payload["Consent"] = self._consent_state(config)
+        except Exception:
+            payload["Consent"] = {}
         try:
             with httpx.Client(timeout=5.0) as client:
                 payload.update(self._service_status(config, client))
                 payload["Index"] = self._index_status(config, client)
-            payload["Consent"] = self._consent_state(config)
         except Exception as exc:  # never leave the strip stuck on "checking"
             payload.setdefault("Worker", {
                 "state": "error",
@@ -1203,7 +1208,8 @@ class AskWorker(QObject):
                         retrieved = []
                         self.retrieval_status = "planning_consent_required"
                         self.case_memory_context = list(self.case_memory_context or []) + [
-                            f"Model-directed planning unavailable: {exc}. Deterministic retrieval only."
+                            f"Model-directed planning unavailable: {exc} "
+                            "No planning request was sent and no destination fallback was used."
                         ]
                     except Exception:
                         retrieved = self._retrieve(session)
@@ -1222,12 +1228,23 @@ class AskWorker(QObject):
                 if self.cancelled.is_set():
                     return
                 if not retrieved:
-                    self.retrieval_status = "empty"
-                    result["error"] = (
-                        "Search found no relevant examined passages for this question. "
-                        "Try different terms or confirm that the evidence has been examined "
-                        "and semantically indexed. No unrelated artifacts were sent to AI."
-                    )
+                    if self.retrieval_status == "planning_consent_required":
+                        # A consent denial is not an evidence gap. Say so rather
+                        # than blaming the question or the index.
+                        result["error"] = (
+                            "Investigation planning is unavailable: this case has no "
+                            "active, exact consent for planning at the selected cloud "
+                            "destination. No model, provider or local fallback was used. "
+                            "Grant it in Settings → Security → Cloud disclosure "
+                            "authorizations, then ask again."
+                        )
+                    else:
+                        self.retrieval_status = "empty"
+                        result["error"] = (
+                            "Search found no relevant examined passages for this question. "
+                            "Try different terms or confirm that the evidence has been examined "
+                            "and semantically indexed. No unrelated artifacts were sent to AI."
+                        )
                     return
                 answer, used_citations = self._generate(
                     [item["context"] for item in retrieved]
@@ -1642,10 +1659,18 @@ class AIAnalysisPage(ResponsivePage):
         chat_header.addStretch()
         self.case_privacy_btn = QPushButton("Case privacy")
         self.case_privacy_btn.setProperty("secondary", True)
-        self.case_privacy_btn.setToolTip("Manage cloud AI consent for this case.")
+        self.case_privacy_btn.setToolTip(
+            "Legacy case flag only. Cloud authorization is granted and revoked per "
+            "purpose and exact destination in Settings → Security → Cloud disclosure authorizations."
+        )
         privacy_menu = QMenu(self.case_privacy_btn)
         self.cloud_consent_action = privacy_menu.addAction("Allow cloud AI for this case")
         self.cloud_consent_action.setCheckable(True)
+        self.cloud_consent_action.setToolTip(
+            "Legacy case flag only. It does not grant or revoke cloud authorization. "
+            "Manage each purpose and exact destination in Settings → Security → "
+            "Cloud disclosure authorizations."
+        )
         self.cloud_consent_action.toggled.connect(self._on_cloud_consent_toggled)
         self.case_privacy_btn.setMenu(privacy_menu)
         chat_header.addWidget(self.case_privacy_btn)
@@ -1860,25 +1885,23 @@ class AIAnalysisPage(ResponsivePage):
             session.close()
 
     def _load_cloud_consent(self) -> None:
-        """Load the persisted, case-specific cloud data consent state."""
+        """Reflect only the legacy case flag, never an implied authorization.
+
+        Exact purpose/destination consent is authoritative and is checked
+        separately by ``_exact_cloud_consent`` and ``StatusCheckWorker``. An
+        active consent row must never make this legacy toggle appear checked,
+        and a revoked row must never be hidden by an old legacy flag.
+        """
         from app.auth.models import Case
         from app.db.session import get_session_factory
 
         session = get_session_factory()()
         try:
             case = session.get(Case, self._case_id) if self._case_id else None
-            legacy = bool(case and case.cloud_ai_consent_at)
-            exact = False
-            destination = consent_destination_from_config(get_config(), "chat")
-            if destination and self._case_id:
-                try:
-                    exact = authorize(session, self._case_id, "chat", **destination)
-                except Exception:
-                    exact = False
-            self._set_cloud_consent_checked(legacy or exact)
+            self._set_cloud_consent_checked(bool(case and case.cloud_ai_consent_at))
         except Exception as exc:
             self._set_cloud_consent_checked(False)
-            self.status_hint.setText(f"Cloud consent state could not be loaded: {exc}")
+            self.status_hint.setText(f"Legacy cloud flag could not be loaded: {exc}")
         finally:
             session.close()
 
@@ -1891,89 +1914,68 @@ class AIAnalysisPage(ResponsivePage):
             self.case_privacy_btn.show()
 
     def _on_cloud_consent_toggled(self, enabled: bool) -> None:
-        """Record or revoke cloud consent for the currently open case."""
+        """Maintain only the legacy case flag; never touch explicit consent.
+
+        This menu item is retained for old cases. It reflects the legacy flag
+        and points the investigator to the purpose/destination authorizations,
+        which are the sole source of cloud disclosure authority. Enabling it
+        cannot restore a revoked consent row, and disabling it cannot revoke an
+        authorization for another purpose or destination.
+        """
         if not self._case_id:
             self._set_cloud_consent_checked(False)
             return
         if self._require_writer() is None:
             self._set_cloud_consent_checked(not enabled)
             return
-        if enabled:
-            answer = QMessageBox.question(
-                self,
-                "Allow cloud AI for this case?",
-                "Extracted evidence text may be sent to the cloud provider selected in Settings "
-                "for chat, named-entity analysis, or embeddings. The provider is configured by "
-                "your organization, not IDFA. Continue and record consent for this case?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                self._set_cloud_consent_checked(False)
-                return
 
         from app.auth.models import Case
+        from app.auth.service import AuthService
         from app.db.session import get_session_factory
 
         user = None
         getter = getattr(self.nav, "get_current_user", None)
         if callable(getter):
             user = getter()
-        if enabled and user is None:
-            self._set_cloud_consent_checked(False)
+        if user is None:
+            self._set_cloud_consent_checked(not enabled)
             QMessageBox.warning(
                 self, "Investigator required",
-                "A signed-in investigator is required to record cloud consent.",
+                "A signed-in investigator is required to change the legacy cloud flag.",
             )
             return
 
         session = get_session_factory()()
         try:
-            from app.analysis.cloud_consent import (
-                destination_scope,
-                grant_consent,
-                revoke_consent,
-            )
-            from app.auth.service import AuthService
-
             case = session.get(Case, self._case_id)
             if case is None:
                 raise ValueError("The open case no longer exists.")
             if not AuthService(session).user_can_write_case(user, self._case_id):
                 raise PermissionError("Write access to the open case is required.")
-            if enabled:
-                case.cloud_ai_consent_at = datetime.now(timezone.utc)
-                case.cloud_ai_consent_by_id = int(user.id)
-            else:
-                case.cloud_ai_consent_at = None
-                case.cloud_ai_consent_by_id = None
-                case.cloud_evidence_scope = None
-            # Keep the legacy case flag and the purpose-scoped row in step for
-            # the exact destination this page actually uses.
-            destination = consent_destination_from_config(get_config(), "chat")
-            if destination and all(
-                str(destination[key]).strip()
-                for key in ("provider", "connection_id", "endpoint", "model")
-            ):
-                if enabled:
-                    grant_consent(
-                        session, user, self._case_id, purpose="chat", **destination
-                    )
-                else:
-                    revoke_consent(
-                        session,
-                        self._case_id,
-                        "chat",
-                        destination_scope("chat", **destination),
-                        user,
-                    )
+            # Legacy compatibility flag only. Deliberately does not call
+            # grant_consent/revoke_consent and does not clear cloud_evidence_scope:
+            # other purposes/destinations stay exactly as recorded.
+            case.cloud_ai_consent_at = datetime.now(timezone.utc) if enabled else None
+            case.cloud_ai_consent_by_id = int(user.id) if enabled else None
             session.commit()
         except Exception as exc:
             session.rollback()
             self._set_cloud_consent_checked(not enabled)
-            QMessageBox.warning(self, "Cloud consent not saved", str(exc))
+            QMessageBox.warning(self, "Legacy cloud flag not saved", str(exc))
+            return
         finally:
             session.close()
+        QMessageBox.information(
+            self,
+            "Legacy cloud flag",
+            ("The legacy flag was set. It does not authorize cloud chat, planning, "
+             "embeddings or evidence analysis. Grant each purpose and exact "
+             "destination in Settings → Security → Cloud disclosure authorizations."
+             if enabled else
+             "The legacy flag was cleared. Explicit purpose/destination "
+             "authorizations in Settings → Security → Cloud disclosure "
+             "authorizations were not changed."),
+        )
 
     def configure_cloud_evidence_consent(self) -> None:
         """Grant or revoke automatic disclosure to the selected destination."""
@@ -2639,14 +2641,10 @@ class AIAnalysisPage(ResponsivePage):
                 and connection.base_url.rstrip("/") != config.cloud_base_url.rstrip("/")):
             QMessageBox.warning(self, "AI selection required", "Save the AI to use in Settings before asking a question.")
             return
-        if provider == "openai" and not self.cloud_consent_action.isChecked():
-            QMessageBox.warning(
-                self, "Cloud consent required",
-                "Open Case privacy and choose Allow cloud AI for this case before sending chat or evidence.",
-            )
-            return
-
         chat_destination: dict | None = None
+        # Cloud authority comes only from exact consent. The legacy "Allow cloud
+        # AI" flag is not a gate and cannot restore a revoked authorization.
+        cloud_chat_consent = provider != "openai"
         planning_consent = False
         if provider == "openai":
             chat_destination = {
@@ -2657,7 +2655,8 @@ class AIAnalysisPage(ResponsivePage):
                 ).strip().rstrip("/"),
                 "model": selection[1],
             }
-            if not self._exact_cloud_consent("chat", chat_destination):
+            cloud_chat_consent = self._exact_cloud_consent("chat", chat_destination)
+            if not cloud_chat_consent:
                 QMessageBox.warning(
                     self, "Cloud chat unavailable",
                     "This case has no active consent for case chat at the exact selected "
@@ -2669,15 +2668,26 @@ class AIAnalysisPage(ResponsivePage):
                 )
                 return
         if getattr(get_config().analysis, "agent_model_planning", False):
-            planning_consent = (
-                True
-                if provider != "openai"
-                else self._exact_cloud_consent("planning", chat_destination)
+            from app.ai.investigation_agent import planning_consent_scope
+
+            # The planner talks to the local worker endpoint, not directly to
+            # the cloud provider. Consent must match that exact destination.
+            plan_connection, plan_endpoint = planning_consent_scope(
+                worker_url=config.worker.url,
+                provider=provider,
+                connection_id=saved_connection,
             )
+            planning_destination = {
+                "provider": provider,
+                "connection_id": plan_connection,
+                "endpoint": plan_endpoint,
+                "model": selection[1],
+            }
+            planning_consent = self._exact_cloud_consent("planning", planning_destination)
             if not planning_consent:
                 self.status_hint.setText(
                     "Investigation planning unavailable: no active exact consent for "
-                    "planning at this cloud destination. Deterministic retrieval only."
+                    "planning at the worker planning destination. Deterministic retrieval only."
                 )
 
         self.input_edit.add_question(question)
@@ -2744,7 +2754,7 @@ class AIAnalysisPage(ResponsivePage):
             investigation_questions=earlier_questions,
             case_memory_context=memory_context,
             expand_graph=self.graph_expansion_check.isChecked(),
-            cloud_consent=self.cloud_consent_action.isChecked(),
+            cloud_consent=cloud_chat_consent,
             planning_consent=planning_consent,
             provider=provider,
             model=selection[1],

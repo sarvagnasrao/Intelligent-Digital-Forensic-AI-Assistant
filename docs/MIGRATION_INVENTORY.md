@@ -32,7 +32,26 @@ in place. Execution order is strictly by revision chain below.
 | 024 | 023 | CHECK `(artifact_id IS NULL) != (evidence_id IS NULL)` via batch with `copy_from` reflection | Batch-compatible | Drops the CHECK constraint | **Deletes invalid rows** (both sources or neither) and logs counts to the Alembic migration logger; preserves 023 constraints via reflection | 023 |
 | 025 | 024 | `anomaly_observations.content_key/status` + index; `credential_indicators.content_key/status` + index; `watchlist_matches.match_key/status` + index; `watchlists.active` via batch | Batch-compatible | Drops columns/indexes | No data deletion. Legacy rows keep NULL keys and `status='active'`; services derive keys on the first scan. Uniqueness is intentionally not enforced to avoid upgrade failures on historical duplicates | 024 |
 | 026 | 025 | Rebuilds `relationship_supports` with `artifact_id`/`evidence_id` `ON DELETE CASCADE`; preserves PKs, `created_at`, both unique constraints and the single-source CHECK; recreates three indexes | SQLite table rebuild | Reverse rebuild restores `ON DELETE SET NULL` | All rows copied unchanged; no deletion. Removes the conflict where `SET NULL` could create a neither-source row after source deletion | 025 |
-| 027 | 026 | `cloud_destination_consents` table (case, actor, purpose, provider, connection, endpoint, model, scope hash, timestamps, revocation) + four indexes | Compatible (create table/indexes) | Drops indexes and table | No existing data touched. Multiple purposes/destinations coexist; revoked rows retained as history | 026 |
+| 027 | 026 | `cloud_destination_consents` table (case, actor, purpose, provider, connection, endpoint, model, scope hash, timestamps, revocation) + four indexes; index names match the model exactly | Compatible (create table/indexes) | **Destructive to consent history**: drops indexes and the table, deleting all grant/revocation rows; case data and audit events are unaffected | No existing data touched on upgrade. Multiple purposes/destinations coexist; revoked rows retained as history | 026 |
+
+## Final readiness confirmation (implementation freeze)
+
+- Actual filenames verified: `026_relationship_support_cascade.py`
+  (`revision="026"`, `down_revision="025"`) and
+  `027_cloud_destination_consents.py` (`revision="027"`, `down_revision="026"`).
+  The chain is continuous through `027`; no duplicate revision or parent exists.
+- Model alignment verified: `RelationshipSupport` source FKs use `ON DELETE CASCADE`
+  and retain the 023 unique constraints and 024 CHECK; the 026 rebuild preserves
+  all of them. `CloudDestinationConsent` columns and the four named indexes match
+  migration 027 exactly and the model is registered in `app/db/__init__.py`.
+- Destructive downgrades: 009 deletes cloud-only analysis jobs; 023/024/026
+  rebuild `relationship_supports` (reverse-order only); 027 drops the consent
+  table and all grant/revocation history. None affect case evidence, findings,
+  custody or audit records.
+- Safe transition: after 027 is applied, legacy case-level consent is no longer
+  accepted by any authorization decision. Investigators must explicitly grant
+  each required purpose/destination in Settings; a legacy flag never implies a
+  new purpose or destination.
 
 ## Consolidated assessment
 

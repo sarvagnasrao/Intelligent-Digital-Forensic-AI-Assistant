@@ -106,16 +106,26 @@ def authorized_selection(session: Session, case_id: int, *, required: bool = Fal
         if required:
             raise CloudAnalysisError("Enable cloud evidence analysis in Settings first.")
         return None
-    from app.analysis.cloud_authorization import authorize_destination
+    # Migration 027 is authoritative. Only an active, exact purpose="evidence"
+    # consent for this validated destination may authorize disclosure; the
+    # legacy case-level flag is never an implicit grant or a fallback.
+    from app.analysis.cloud_consent import authorize
 
-    if not authorize_destination(
+    if not authorize(
         session,
         case_id,
+        "evidence",
+        provider=selection["provider"],
         connection_id=selection["connection_id"],
         endpoint=selection["endpoint"],
         model=selection["model"],
-        required=required,
     ):
+        if required:
+            raise CloudAnalysisError(
+                "This case has not authorized the current cloud evidence analysis "
+                "destination. Grant purpose='evidence' consent for this exact "
+                "connection, endpoint and model in Settings."
+            )
         return None
     return selection
 

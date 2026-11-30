@@ -15,9 +15,10 @@ must match an exact schema (no extra keys, bounded lists/strings/values).
 
 A worker-backed planner (``worker_tool_planner``) verifies an active, exact
 purpose="planning" consent through the caller-supplied case context *before*
-any HTTP request. A denial raises ``PlanningConsentError``; it is never turned
-into a local fallback or redirected to another destination. Local planning
-without a planner is unchanged.
+every HTTP request, on a fresh transaction so a revocation committed after any
+earlier read/lease is still enforced. A denial raises ``PlanningConsentError``;
+it is never turned into a local fallback or redirected to another destination.
+Local planning without a planner is unchanged.
 
 Exact capability: one tool-selection plan plus at most two bounded
 model-directed follow-up rounds (``max_requests - 1``, capped at 2). After each
@@ -858,10 +859,13 @@ def worker_tool_planner(
     Before *every* planning HTTP request the caller-provided case context must
     carry an active, exact purpose="planning" consent for this provider,
     connection, worker endpoint and model (Master-owned
-    ``app.analysis.cloud_consent.authorize``). A missing context, a missing or
-    revoked consent, or a consent for another destination raises
-    ``PlanningConsentError``: no request is sent, there is no fallback to a
-    local model, another connection or another endpoint.
+    ``app.analysis.cloud_consent.authorize``). The check runs on a fresh
+    transaction opened immediately before the request, so a revocation
+    committed after any earlier read or lease acquisition is enforced. A
+    missing context, a missing or revoked consent, a consent for another
+    destination, or an unresolvable destination raises ``PlanningConsentError``:
+    no request is sent, there is no fallback to a local model, another
+    connection or another endpoint.
 
     ``session``/``case_id`` may be supplied to the factory and/or overridden on
     each call to the returned planner; ``InvestigationAgent`` passes its own
@@ -899,22 +903,37 @@ def worker_tool_planner(
                 "Investigation planning requires a provider and a model to identify "
                 "the consented destination. No planning request was sent."
             )
-        config = get_config()
-        consent_connection, endpoint = planning_consent_scope(
-            worker_url=config.worker.url, provider=provider, connection_id=connection_id,
-        )
         try:
-            from app.analysis.cloud_consent import authorize
-
-            allowed = authorize(
-                effective_session,
-                effective_case_id,
-                "planning",
-                provider=provider,
-                connection_id=consent_connection,
-                endpoint=endpoint,
-                model=model,
+            config = get_config()
+            # Resolve the *exact* destination this request will use inside the
+            # guarded block: the configured worker URL + route, the trusted
+            # provider/connection and the selected model. A missing or invalid
+            # destination must become a consent error, never a silent fallback.
+            consent_connection, endpoint = planning_consent_scope(
+                worker_url=config.worker.url, provider=provider, connection_id=connection_id,
             )
+            from app.analysis.cloud_consent import authorize
+            from sqlalchemy.orm import Session as DBSession
+
+            # Authorize on a fresh session/transaction. The investigation
+            # session may already hold a read transaction opened by earlier
+            # tool execution; a revocation committed after that snapshot was
+            # opened must still be enforced on every subsequent request.
+            consent_session = DBSession(bind=effective_session.get_bind())
+            try:
+                allowed = authorize(
+                    consent_session,
+                    effective_case_id,
+                    "planning",
+                    provider=provider,
+                    connection_id=consent_connection,
+                    endpoint=endpoint,
+                    model=model,
+                )
+            finally:
+                consent_session.close()
+        except PlanningConsentError:
+            raise  # a consent denial is never converted into a local fallback
         except Exception as exc:
             raise PlanningConsentError(
                 f"Planning consent could not be verified for this case: {exc}. "

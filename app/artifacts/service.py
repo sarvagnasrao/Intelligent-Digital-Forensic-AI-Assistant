@@ -500,24 +500,18 @@ class SearchService:
         return embed_texts(texts, config=self.config, session=self.session, case_id=getattr(self, "_index_case_id", None))
 
     def _check_case_embeddings(self, case_id: int) -> None:
-        from app.ai.embeddings import INDEXING_PENDING
-        from app.auth.models import Case, User
+        from app.ai.embeddings import INDEXING_PENDING, cloud_embeddings_authorized
 
         provider = self.config.embeddings.provider
         if provider == "disabled":
             raise SearchError(INDEXING_PENDING)
-        if provider == "openai":
-            consent = self.session.scalar(
-                select(Case.id)
-                .join(User, User.id == Case.cloud_ai_consent_by_id)
-                .where(
-                    Case.id == case_id, Case.cloud_ai_consent_at.is_not(None),
-                    Case.archived_at.is_(None), Case.status != "closed",
-                    User.is_active.is_(True),
-                )
+        if provider == "openai" and not cloud_embeddings_authorized(
+            self.session, case_id, self.config
+        ):
+            raise SearchError(
+                "Cloud embeddings require exact, active purpose-scoped "
+                "authorization for this case and destination. Grant it in Settings."
             )
-            if consent is None:
-                raise SearchError("Cloud embeddings require an authorized active case. Open Case privacy.")
 
     # ------------------------------------------------------------------
     # Keyword search

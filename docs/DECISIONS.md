@@ -157,3 +157,20 @@ Every outbound provider request holds exactly one canonical provider-account
 reservation; coordination failure denies the request. Implementation is frozen:
 further feature work requires a new owner decision. Verification remains
 unauthorized (`testing_authorized: false`).
+
+
+## D-2026-11-30-012 — Scoped runtime verification authorization
+Owner approval PROCEED authorizes, only inside an isolated verification workspace:
+trusted dependency installation, environment preparation, database backups,
+Alembic migration execution on disposable copies, application/worker launches,
+existing automated test execution, integration checks, synthetic evidence
+examination, bounded local benchmarks, native Windows GUI verification and
+confirmed production defect correction.
+
+The authorization is NOT unrestricted. It does not permit migrating the original
+production database, relocating user data, modifying original evidence, external
+AI probes, large model/licensed dataset downloads, test-file changes, packaging
+or installer builds, unauthorized CI, force-push or history rewriting. Original
+branches, stashes, evidence, databases and configuration remain preserved.
+`testing_authorized: true` in PROJECT_STATE.yaml refers only to this scoped
+authorization and must be narrowed again once verification is closed.

@@ -119,9 +119,16 @@ class EvidenceService:
         The user may browse to any segment, so normalize .002/.003/etc. back
         to .001 rather than silently registering only the selected fragment.
         """
-        if (re.fullmatch(r".+\.e[a-z][a-z0-9]", path.name, re.IGNORECASE)
-                and any(p.is_file() and p.name.casefold() == (path.stem + ".e01").casefold()
-                        for p in path.parent.iterdir())):
+        # An EAA-style segment is never a valid selection: the real first segment
+        # is the numeric E01 sibling with the same base name. path.stem for
+        # "image.EAA" is "image.EAA" (not "image"), so derive the base name by
+        # capturing it from the filename and append ".e01" to get the first
+        # numeric segment's name; compare it case-insensitively against siblings.
+        extended = re.fullmatch(r"(.+)\.e[a-z][a-z0-9]", path.name, re.IGNORECASE)
+        if extended and any(
+            p.is_file() and p.name.casefold() == (extended.group(1) + ".e01").casefold()
+            for p in path.parent.iterdir()
+        ):
             raise ValueError("EWF segments beyond E99 are not supported")
         ewf = re.fullmatch(r"(.+)\.e(\d{2})", path.name, re.IGNORECASE)
         if ewf:

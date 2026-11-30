@@ -106,7 +106,7 @@ def _format_size(bytes_value: float) -> str:
 # --------------------------------------------------------------- worker threads
 class _RegisterEvidenceThread(QThread):
     progress = Signal(str, int)
-    registered = Signal(object, object, str)  # intake results, verified item for extraction, detail
+    registered = Signal(object)  # one payload; extraction context is stored on the thread
     failed = Signal(str)
 
     def __init__(self, case_id: int, data: dict, user_id: int, *, prepare_extraction: bool = False):
@@ -163,10 +163,15 @@ class _RegisterEvidenceThread(QThread):
                     # register_evidence would otherwise stay as an orphan and
                     # block reuse of that evidence ID.
                     service.discard_unregistered_copy(item)
-                    self.registered.emit([(path, "", str(exc))], None, "")
+                    self.verified_pk = None
+                    self.extraction_detail = ""
+                    self.registered.emit([(path, "", str(exc))])
                     return
                 results = [(path, item.evidence_id, "")]
-                self._finish_registration(service, user, results, [item.id])
+                item_pk = getattr(item, "id", None)
+                self._finish_registration(
+                    service, user, results, [item_pk] if item_pk is not None else []
+                )
                 return
 
             if self.data.get("reference_hash"):
@@ -185,10 +190,16 @@ class _RegisterEvidenceThread(QThread):
                 registered_by=user,
                 progress_callback=report,
             )
-            self._finish_registration(
-                service, user, results,
-                [entry["evidence_pk"] for entry in results["registered"]],
-            )
+            # Bulk summaries may report per-item `items` with status/detail
+            # instead of a `registered` entry list. Derive extraction candidates
+            # only from the explicit pk list; never assume a missing key.
+            registered_entries = results.get("registered") or []
+            evidence_pks = [
+                entry.get("evidence_pk") if isinstance(entry, dict) else entry
+                for entry in registered_entries
+                if (entry.get("evidence_pk") if isinstance(entry, dict) else entry) is not None
+            ]
+            self._finish_registration(service, user, results, evidence_pks)
         except Exception as exc:
             session.rollback()
             self.failed.emit(str(exc))
@@ -236,7 +247,9 @@ class _RegisterEvidenceThread(QThread):
             except Exception as exc:
                 service.session.rollback()
                 detail = f"Local extraction could not verify the new evidence: {exc}"
-        self.registered.emit(results, verified_pk, detail)
+        self.verified_pk = verified_pk
+        self.extraction_detail = detail
+        self.registered.emit(results)
 
 
 class _VerifyThread(QThread):
@@ -1877,9 +1890,12 @@ class EvidencePage(ResponsivePage):
         self._track(self._register_thread)
         self._register_thread.start()
 
-    def _registration_complete(self, results, verified_pk, extraction_detail: str):
-        case_id = self._register_thread.case_id
-        user_id = self._register_thread.user_id
+    def _registration_complete(self, results):
+        thread = getattr(self, "_register_thread", None)
+        verified_pk = getattr(thread, "verified_pk", None)
+        extraction_detail = getattr(thread, "extraction_detail", "") or ""
+        case_id = getattr(thread, "case_id", None)
+        user_id = getattr(thread, "user_id", None)
         self._close_progress()
         self.register_btn.setEnabled(True)
         self._expire()

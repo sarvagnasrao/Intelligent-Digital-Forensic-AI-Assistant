@@ -26,8 +26,10 @@ account share ONE budget:
   ``ollama.cloud_base_url``/``cloud_api_key`` pair, which is the legacy "cloud"
   connection. Its synthesised ``cloud:embedding:<endpoint-hash>`` key is mapped
   to that legacy connection when the endpoint matches, so embeddings and chat
-  on the same account cannot oversubscribe it. An unrecognised key is still
-  given a stable, bounded canonical identity - never an unlimited path.
+  on the same account cannot oversubscribe it. Legacy workers that still send
+  ``cloud:default`` are normalised to that same account key. An unrecognised
+  key is still given a stable, bounded canonical identity - never an unlimited
+  path.
 
 Reservation coordination failures fail closed with
 ``ReservationUnavailableError`` (a ``LeaseLostError`` subclass, so the worker
@@ -49,7 +51,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from app.config import get_config
+from app.config import database_path, get_config
 
 _RESERVATION_TTL_SECONDS = 120
 _LEGACY_CLOUD_CONNECTION_ID = "cloud"  # matches settings_page.LEGACY_CLOUD_CONNECTION_ID
@@ -101,14 +103,21 @@ class LeaseHealth:
 
 
 def _database_path() -> Path | None:
-    """Resolve the shared application database path."""
+    """Resolve the same SQLite database the GUI and worker use.
+
+    The launcher/worker pass the authoritative path via ``IDFA_WORKER_DB_PATH``;
+    the desktop process has no such variable, so it must derive the path from
+    ``database.url`` (not ``app.data_dir``) to stay on one reservation table
+    when ``DATABASE__URL`` or a custom database URL is configured.
+    """
     import os
     configured = os.getenv("IDFA_WORKER_DB_PATH", "")
     if configured:
-        return Path(configured)
-    config = get_config()
+        # Match the worker's EVIDENCE_DB_PATH normalisation so both processes
+        # open the exact same file, including "~" or relative path spellings.
+        return Path(configured).expanduser().resolve()
     try:
-        return Path(config.app.data_dir) / "idfa.db"
+        return database_path(get_config())
     except Exception:
         return None
 
@@ -167,12 +176,33 @@ def _saved_connections():
         return []
 
 
+def _legacy_cloud_budget_key(endpoint: str | None = None) -> str:
+    """Canonical key of the global legacy cloud account (id ``"cloud"``).
+
+    Desktop Settings and AI Analysis name this account ``"cloud"`` (chat,
+    planning and embeddings), while older workers still send ``"default"``.
+    Routing all three spellings through this helper keeps one billed account on
+    exactly one reservation budget.
+    """
+    legacy = next(
+        (item for item in _saved_connections() if item.id == _LEGACY_CLOUD_CONNECTION_ID),
+        None,
+    )
+    if legacy is not None:
+        return provider_account_key(legacy.provider, legacy.base_url, legacy.id)
+    resolved = endpoint if endpoint is not None else str(
+        get_config().ollama.cloud_base_url or ""
+    ).strip().rstrip("/")
+    return provider_account_key("openai", resolved, _LEGACY_CLOUD_CONNECTION_ID)
+
+
 def _canonical_budget_key(provider_key: str) -> str:
     """Map any producer's key to the canonical provider-account key.
 
     Accepts the historical ``cloud:<connection_id>`` keys used by the worker
-    and by cloud embeddings, and keeps unknown producers on a stable bounded
-    key. Never returns an "unlimited" sentinel.
+    and by cloud embeddings. ``cloud:default`` is an alias of the legacy
+    global ``cloud:cloud``/embedding account, not a separate budget. Unknown
+    producers stay on a stable bounded key; there is no "unlimited" sentinel.
     """
     raw = str(provider_key or "").strip()
     if not raw.startswith("cloud:"):
@@ -186,16 +216,18 @@ def _canonical_budget_key(provider_key: str) -> str:
             # Cloud embeddings use the global cloud endpoint/key, i.e. the
             # legacy "cloud" connection. Prefer that connection's identity so
             # embeddings and chat on one account share the same budget.
-            legacy = next((item for item in connections if item.id == _LEGACY_CLOUD_CONNECTION_ID), None)
-            if legacy is not None:
-                return provider_account_key(legacy.provider, legacy.base_url, legacy.id)
-            return provider_account_key("openai", endpoint, _LEGACY_CLOUD_CONNECTION_ID)
+            return _legacy_cloud_budget_key(endpoint)
         return provider_account_key("openai", "", connection_id)
+    # Legacy global cloud chat/planning: the trusted desktop side names this
+    # account "cloud"; older workers still send "default". Both spellings must
+    # share the embedding account's budget, not sit in an isolated bucket.
+    if connection_id in {"default", _LEGACY_CLOUD_CONNECTION_ID}:
+        return _legacy_cloud_budget_key()
     for connection in connections:
         if connection.id == connection_id:
             return provider_account_key(connection.provider, connection.base_url, connection.id)
-    # Unknown connection (e.g. the legacy "default" fallback): isolated but
-    # still strictly bounded by the same reservation table.
+    # Unknown connection: isolated but still strictly bounded by the same
+    # reservation table (never an unlimited path).
     return provider_account_key("", "", connection_id)
 
 
@@ -413,23 +445,29 @@ async def provider_slot(
         renew_task = asyncio.ensure_future(_renew())
         yield owner
     finally:
-        if renew_task is not None:
-            renew_task.cancel()
-            # Let the renewal coroutine actually unwind before the reservation
-            # row is deleted; a renewal still in flight must not resurrect a
-            # lease after it has been released.
-            await asyncio.gather(renew_task, return_exceptions=True)
-        if owner is not None:
-            release_slot(owner)
+        try:
+            if renew_task is not None:
+                # Cancel first so the renewal coroutine issues no further
+                # UPDATE, then let it unwind before the row is deleted. Shield
+                # that wait: cancellation of the owning task may interrupt the
+                # outer await, but the nested finally still releases the slot.
+                renew_task.cancel()
+                await asyncio.shield(
+                    asyncio.gather(renew_task, return_exceptions=True)
+                )
+        finally:
+            if owner is not None:
+                release_slot(owner)
 
 
 async def with_lease(provider_key: str, action, *, max_wait: float = 30.0):
     """Run ``action`` only while its provider lease stays healthy.
 
     The action is cancelled as soon as the renewal task reports lost
-    ownership, expiry, repeated renewal failure or database unavailability.
-    On every exit path - normal completion, lease loss, or cancellation of the
-    owning task - both children are cancelled and awaited to completion before
+    ownership, expiry, repeated renewal failure or database unavailability,
+    including when the action completed in the same wait batch. On every exit
+    path - normal completion, lease loss, or cancellation of the owning task -
+    both children are cancelled and awaited to completion before
     ``provider_slot`` releases the authoritative reservation. No provider
     request can therefore still be transmitting after its slot is freed, and
     an owning-task cancellation leaves no orphan request or lease behind.
@@ -443,11 +481,13 @@ async def with_lease(provider_key: str, action, *, max_wait: float = 30.0):
             done, _ = await asyncio.wait(
                 {task, watcher}, return_when=asyncio.FIRST_COMPLETED
             )
-            if watcher in done and task not in done:
-                # The lease went unhealthy while the request was in flight.
-                # Cancel local transmission here; the finally block awaits it
-                # before the slot is released. Cancelling an outbound HTTP
-                # request stops only our local transmission - it does NOT
+            if watcher in done:
+                # The watcher completes only when lease health is lost. Raise
+                # even if the action also finished in this same wait batch: a
+                # reply obtained under a lost lease must not be reported as a
+                # success. The finally block still cancels and awaits the
+                # action before the slot is released. Cancelling an outbound
+                # HTTP request stops only our local transmission - it does NOT
                 # confirm the remote provider stopped processing it - so the
                 # reported error must say exactly that.
                 raise LeaseLostError(

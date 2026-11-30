@@ -114,12 +114,30 @@ def grant_consent(
     return row
 
 
+def _require_case_writer(session: Session, case_id: int, user) -> None:
+    """Reload the actor and enforce case write access at the service boundary."""
+    from app.auth.models import Case, User
+    from app.auth.service import AuthService
+
+    if user is None or getattr(user, "id", None) is None:
+        raise PermissionError("An authenticated investigator is required")
+    persisted = session.get(User, user.id)
+    if persisted is None or not persisted.is_active:
+        raise PermissionError("The acting investigator is not active")
+    case = session.get(Case, case_id)
+    if case is None or case.archived_at is not None or case.status == "closed":
+        raise PermissionError("Consent changes require an active case")
+    if not AuthService(session).user_can_write_case(persisted, case_id):
+        raise PermissionError("The investigator lacks write access to this case")
+
+
 def revoke_consent(
     session: Session, case_id: int, purpose: str, scope_hash: str, user
 ) -> bool:
     """Revoke one active consent row; historic rows remain untouched."""
-    if purpose not in PURPOSES or user is None:
-        return False
+    if purpose not in PURPOSES:
+        raise ValueError(f"Unsupported cloud consent purpose: {purpose}")
+    _require_case_writer(session, case_id, user)
     from app.analysis.models import CloudDestinationConsent
 
     rows = list(session.execute(
@@ -139,8 +157,9 @@ def revoke_consent(
 
 def revoke_purpose(session: Session, case_id: int, purpose: str, user) -> int:
     """Revoke all active consents for one purpose in a case."""
-    if purpose not in PURPOSES or user is None:
-        return 0
+    if purpose not in PURPOSES:
+        raise ValueError(f"Unsupported cloud consent purpose: {purpose}")
+    _require_case_writer(session, case_id, user)
     from app.analysis.models import CloudDestinationConsent
 
     rows = list(session.execute(
@@ -157,8 +176,13 @@ def revoke_purpose(session: Session, case_id: int, purpose: str, user) -> int:
     return len(rows)
 
 
-def list_consents(session: Session, case_id: int, purpose: str | None = None):
-    """Return consent rows for a case, newest first; includes revocations."""
+def list_consents(session: Session, case_id: int, user, purpose: str | None = None):
+    """Return consent rows for a case to an authorized investigator.
+
+    This is a sensitive read: it discloses exact destinations, actors and
+    revocation state, so the same case-write boundary applies as for revocation.
+    """
+    _require_case_writer(session, case_id, user)
     from app.analysis.models import CloudDestinationConsent
 
     stmt = select(CloudDestinationConsent).where(

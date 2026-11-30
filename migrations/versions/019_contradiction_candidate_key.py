@@ -16,7 +16,7 @@ depends_on = None
 def upgrade() -> None:
     with op.batch_alter_table("contradiction_observations") as batch_op:
         batch_op.add_column(sa.Column("candidate_key", sa.String(length=64), nullable=True))
-        batch_op.create_index("ix_contradiction_candidate", "contradiction_observations", ["candidate_key"])
+        batch_op.create_index("ix_contradiction_candidate", ["candidate_key"])
 
 
 def downgrade() -> None:

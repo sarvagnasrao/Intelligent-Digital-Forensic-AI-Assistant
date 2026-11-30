@@ -2838,6 +2838,7 @@ class AIAnalysisPage(ResponsivePage):
             QMessageBox.warning(self, "Correction", "Enter the corrected information after 'Correct:'.")
             return
         service = None
+        reconsider_note = ""
         try:
             service = self._chat_service()
             from app.auth.service import AuthService
@@ -2869,12 +2870,26 @@ class AIAnalysisPage(ResponsivePage):
                     previous.superseded_by_id = correction.id
                     correction.correction_of_id = previous.id
                 # Flag dependent leads for reconsideration using explicit links.
+                # A failure is reported in the chat and in the reply; it is never
+                # swallowed, so an investigator can see that reconsideration did
+                # not complete while the correction itself is still saved.
                 try:
                     from app.analysis.case_memory_correlation import reconsider_leads_for_memory
-                    reconsider_leads_for_memory(service.session, self._case_id, previous.id)
+                    reconsidered = reconsider_leads_for_memory(
+                        service.session, self._case_id, previous.id
+                    )
                     service.session.commit()
-                except Exception:
-                    pass
+                    reconsider_note = (
+                        f" {reconsidered} linked lead(s) flagged for reconsideration."
+                    )
+                except Exception as exc:
+                    reconsider_note = (
+                        f" Lead reconsideration could not be recorded: {exc}"
+                    )
+                    QMessageBox.warning(
+                        self, "Correction",
+                        f"Correction saved, but lead reconsideration failed: {exc}",
+                    )
             created = correlate_memory(service.session, self._case_id, correction.id)
             service.add_message(self._case_id, "user", f"Correct: {note}", mode=CASE_NOTE_MODE)
         except Exception:
@@ -2890,8 +2905,8 @@ class AIAnalysisPage(ResponsivePage):
         self._remove_hint()
         self._add_message(f"Correct: {note}", is_user=True)
         self._add_message(
-            f"Correction saved. {created} candidate lead(s) created from existing evidence. "
-            "Superseded memory is retained for audit.",
+            f"Correction saved. {created} candidate lead(s) created from existing evidence."
+            f"{reconsider_note} Superseded memory is retained for audit.",
             is_user=False,
             local_note=True,
         )

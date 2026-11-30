@@ -229,10 +229,10 @@ class _GeoMapCanvas(QGraphicsView):
         # Graticule
         for lon in range(-180, 181, 30):
             x = (lon + 180) / 360.0 * w
-            scene.addLine(QGraphicsLineItem(x, 0, x, h))
+            scene.addLine(x, 0, x, h)
         for lat in range(-90, 91, 30):
             y = (90 - lat) / 180.0 * h
-            scene.addLine(QGraphicsLineItem(0, y, w, y))
+            scene.addLine(0, y, w, y)
         scene.setSceneRect(-20, -20, w + 40, h + 40)
         self.fitInView(scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
 
@@ -1539,7 +1539,7 @@ class EntitiesTimelinePage(ResponsivePage):
         # Authoritative links come from the normalized support table. The JSON
         # provenance blobs are no longer parsed to guess source artifacts.
         support_rows: list[dict] = []
-        if self.analysis_service is not None and self.case_context is not None:
+        if getattr(self, "analysis_service", None) is not None and getattr(self, "case_context", None) is not None:
             try:
                 from app.analysis.relationships import support_for_relationship
                 support_rows = support_for_relationship(
@@ -1556,6 +1556,28 @@ class EntitiesTimelinePage(ResponsivePage):
         lines = [f"{heading} ({len(support_rows)}):"]
         if not support_rows:
             lines.append("  No normalized support rows recorded for this relationship.")
+            # Legacy display only: JSON ids are not an authoritative support
+            # lookup, but an old relationship may still carry them and the
+            # investigator needs to see what was historically attributed.
+            try:
+                import json as _json
+
+                legacy_artifacts = [
+                    int(v) for v in _json.loads(relationship.artifact_ids_json or "[]")
+                ]
+                legacy_evidence = [
+                    int(v) for v in _json.loads(relationship.evidence_ids_json or "[]")
+                ]
+            except (TypeError, ValueError, AttributeError):
+                legacy_artifacts, legacy_evidence = [], []
+            label_artifacts = getattr(self, "_artifact_labels", None)
+            label_evidence = getattr(self, "_evidence_labels", None)
+            if legacy_artifacts and callable(label_artifacts):
+                for label in label_artifacts(legacy_artifacts):
+                    lines.append(f"  • Legacy artifact reference (unverified): {label}")
+            if legacy_evidence and callable(label_evidence):
+                for label in label_evidence(legacy_evidence):
+                    lines.append(f"  • Legacy evidence reference (unverified): {label}")
         for support in support_rows:
             if support.get("source_type") == "artifact":
                 label = (
@@ -1569,10 +1591,9 @@ class EntitiesTimelinePage(ResponsivePage):
                 if support.get("source_path"):
                     lines.append(f"      path: {support['source_path']}")
             else:
-                label = (
-                    support.get("evidence_name") or support.get("evidence_ref")
-                    or f"evidence id {support.get('evidence_id')}"
-                )
+                ref = support.get("evidence_ref") or ""
+                name = support.get("evidence_name") or f"evidence id {support.get('evidence_id')}"
+                label = f"{ref} — {name}" if ref else name
                 lines.append(f"  • Evidence: {label}")
         if kind == "related_artifacts" and details.get("shared"):
             lines.append("")
@@ -1650,7 +1671,7 @@ class EntitiesTimelinePage(ResponsivePage):
 
         ids = [int(value) for value in evidence_ids if str(value).isdigit()]
         rows = []
-        if self.analysis_service is not None and self.case_context is not None:
+        if getattr(self, "analysis_service", None) is not None and getattr(self, "case_context", None) is not None:
             try:
                 rows = self.analysis_service.session.execute(
                     select(Evidence.id, Evidence.evidence_id, Evidence.name, Evidence.removed_at)

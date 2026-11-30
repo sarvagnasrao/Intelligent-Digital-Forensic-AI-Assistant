@@ -34,7 +34,7 @@ def _append_attachment_text(
     limit: int,
 ) -> bool:
     """Store bounded derived attachment content under an explicit provenance label."""
-    if not text or not text.strip():
+    if limit <= 0 or not text or not text.strip():
         return False
     text = text.strip()
     truncated = False
@@ -49,16 +49,17 @@ def _append_attachment_text(
 def extract_email_text(
     content: bytes,
     warnings: list[str] | None = None,
-    max_attachment_chars: int = MAX_ATTACHMENT_CHARS,
+    max_attachment_chars: int = 0,
     nested_depth: int = MAX_NESTED_DEPTH,
 ) -> str:
     """Decode message headers and text bodies; record attachment provenance.
 
     Distinct alternatives retain their original source text and MIME
-    provenance.  Attachment metadata (part index, filename, type,
-    disposition, Content-ID, charset, byte count, SHA-256) is always emitted;
-    derived attachment content is emitted only when a safe bounded extractor
-    applies and is explicitly separated from the metadata.
+    provenance. Attachment metadata (part index, filename, type, disposition,
+    Content-ID, charset, byte count, SHA-256) is always emitted. Attachment
+    content is metadata-only by default: callers must explicitly opt in with a
+    positive ``max_attachment_chars`` before any derived attachment text is
+    included, so unstructured search never treats attachment bytes as body text.
     """
     message = BytesParser(policy=policy.default).parsebytes(content)
     part_index = {id(part): number for number, part in enumerate(message.walk(), 1)}

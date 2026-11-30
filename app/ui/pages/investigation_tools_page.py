@@ -13,6 +13,11 @@ from app.ui.theme.tokens import Color, Spacing, Typography
 from PySide6.QtGui import QFont
 from sqlalchemy import select
 
+# Bounds for the read-only observation/reconsideration surfaces. A case with a
+# very large examination must not turn a tab refresh into an unbounded query.
+OBSERVATION_LIMIT = 200
+RECONSIDERATION_LIMIT = 50
+
 
 class InvestigationToolsPage(ResponsivePage):
     watchlist_artifact_requested = Signal(int)  # Artifact primary key of a match row
@@ -35,6 +40,7 @@ class InvestigationToolsPage(ResponsivePage):
         self.tabs.addTab(self._build_watchlists_tab(), "Watchlists")
         self.tabs.addTab(self._build_compare_tab(), "Compare")
         self.tabs.addTab(self._build_bundles_tab(), "Bundles")
+        self.tabs.addTab(self._build_observations_tab(), "Observations")
         layout.addWidget(self.tabs, 1)
 
     def set_case_context(self, case_context):
@@ -43,6 +49,7 @@ class InvestigationToolsPage(ResponsivePage):
         self._refresh_leads()
         self._refresh_memory()
         self._refresh_watchlists()
+        self._refresh_observations()
         if hasattr(self, "compare_left"):
             self._populate_compare_choices()
 
@@ -59,6 +66,8 @@ class InvestigationToolsPage(ResponsivePage):
             self._refresh_watchlists()
         elif index == 3:
             self._populate_compare_choices()
+        elif index == 5:
+            self._refresh_observations()
 
     def _reader(self):
         from app.auth.models import User
@@ -124,6 +133,14 @@ class InvestigationToolsPage(ResponsivePage):
         self.lead_detail.setMaximumHeight(160)
         self.lead_detail.setPlaceholderText("Select a lead to inspect its description and supporting artifacts.")
         layout.addWidget(self.lead_detail)
+        self.lead_reconsiderations = QListWidget()
+        self.lead_reconsiderations.setMaximumHeight(120)
+        self.lead_reconsiderations.setToolTip(
+            "Read-only, case-wide history of lead re-evaluations. The per-lead "
+            "detail above also lists the rows that concern the selected lead."
+        )
+        layout.addWidget(QLabel("Lead reconsiderations (case-wide, read-only)"))
+        layout.addWidget(self.lead_reconsiderations)
         self.leads_list.currentItemChanged.connect(self._on_lead_selected)
         return w
 
@@ -248,18 +265,54 @@ class InvestigationToolsPage(ResponsivePage):
             return
         user, session = reader
         self.leads_list.clear()
+        if hasattr(self, "lead_reconsiderations"):
+            self.lead_reconsiderations.clear()
         try:
-            from app.findings.models import Finding
-            from sqlalchemy import select
-            rows = session.scalars(select(Finding).where(Finding.case_id == self._case_id).order_by(Finding.id.desc())).all()
+            from app.analysis.models import LeadReconsideration
+            from app.findings.models import Finding, FindingOrigin
+
+            # A lead here is an AI-suggested draft finding. Investigator-authored
+            # findings belong to the Findings page and are deliberately excluded.
+            rows = session.scalars(
+                select(Finding)
+                .where(
+                    Finding.case_id == self._case_id,
+                    Finding.origin == FindingOrigin.AI_SUGGESTED,
+                )
+                .order_by(Finding.id.desc())
+            ).all()
             if not rows:
-                self.leads_list.addItem(QListWidgetItem("No leads recorded for this case."))
+                self.leads_list.addItem(QListWidgetItem("No AI-suggested leads recorded for this case."))
             for f in rows:
                 item = QListWidgetItem(f"[{f.status.value}] {f.title}")
                 item.setData(Qt.UserRole, f.id)
                 self.leads_list.addItem(item)
+
+            # The same LeadReconsideration rows shown in the per-lead detail and
+            # in Case Memory, surfaced here so a reviewer sees them in the tab.
+            recs = session.scalars(
+                select(LeadReconsideration)
+                .where(LeadReconsideration.case_id == self._case_id)
+                .order_by(LeadReconsideration.id.desc())
+                .limit(RECONSIDERATION_LIMIT)
+            ).all()
+            if not recs:
+                self.lead_reconsiderations.addItem(
+                    QListWidgetItem("No reconsiderations recorded for this case.")
+                )
+            for rec in recs:
+                when = rec.created_at.strftime("%Y-%m-%d %H:%M") if rec.created_at else "?"
+                self.lead_reconsiderations.addItem(QListWidgetItem(
+                    f"{when} — finding {rec.finding_id}: {rec.outcome}: {(rec.reason or '')[:100]}"
+                ))
+            if len(recs) == RECONSIDERATION_LIMIT:
+                self.lead_reconsiderations.addItem(QListWidgetItem(
+                    f"Showing the first {RECONSIDERATION_LIMIT} reconsiderations only."
+                ))
         except Exception as exc:
             self.leads_list.addItem(QListWidgetItem(f"Error: {exc}"))
+            if hasattr(self, "lead_reconsiderations"):
+                self.lead_reconsiderations.addItem(QListWidgetItem(f"Error: {exc}"))
         finally:
             session.close()
 
@@ -300,9 +353,23 @@ class InvestigationToolsPage(ResponsivePage):
         try:
             from app.auth.service import AuthService
             from app.ai.models import CaseMemory
-            from app.analysis.case_memory_correlation import correlate_memory
+            from app.analysis.case_memory_correlation import (
+                correlate_memory,
+                reconsider_leads_for_memory,
+            )
 
             AuthService(session).require_case_access(user, self._case_id, write=True)
+            # Mirror the AI Analysis correction path: supersede the prior active
+            # memory when the correction plausibly targets it, then flag its
+            # dependent leads for reconsideration in the same transaction.
+            previous = session.scalar(
+                select(CaseMemory)
+                .where(
+                    CaseMemory.case_id == self._case_id,
+                    CaseMemory.status == "active",
+                )
+                .order_by(CaseMemory.id.desc())
+            )
             memory = CaseMemory(
                 case_id=self._case_id,
                 author_id=user.id,
@@ -310,15 +377,26 @@ class InvestigationToolsPage(ResponsivePage):
                 content=text,
                 extracted_identifiers=note_identifiers(text),
                 status="active",
+                correction_of_id=previous.id if previous is not None else None,
             )
             session.add(memory)
             session.flush()
+            reconsidered = 0
+            if previous is not None:
+                prev_tokens = set((previous.content or "").lower().split())
+                corr_tokens = set(text.lower().split())
+                if prev_tokens & corr_tokens:
+                    previous.status = "superseded"
+                    previous.superseded_by_id = memory.id
+                    memory.correction_of_id = previous.id
+                reconsidered = reconsider_leads_for_memory(session, self._case_id, previous.id)
             created = correlate_memory(session, self._case_id, memory.id)
             session.commit()
             self.memory_input.clear()
             QMessageBox.information(
                 self, "Case memory",
-                f"Correction saved. {created} candidate lead(s) correlated with existing evidence.",
+                f"Correction saved. {created} candidate lead(s) correlated with existing evidence. "
+                f"{reconsidered} linked lead(s) flagged for reconsideration.",
             )
             self._refresh_memory()
             self._refresh_leads()
@@ -352,7 +430,7 @@ class InvestigationToolsPage(ResponsivePage):
                 select(LeadReconsideration)
                 .where(LeadReconsideration.case_id == self._case_id)
                 .order_by(LeadReconsideration.id.desc())
-                .limit(50)
+                .limit(RECONSIDERATION_LIMIT)
             ).all()
             if not recs:
                 self.reconsideration_list.addItem(
@@ -368,6 +446,335 @@ class InvestigationToolsPage(ResponsivePage):
             self.reconsideration_list.addItem(QListWidgetItem(f"Error: {exc}"))
         finally:
             session.close()
+
+    # --- Detector observations -------------------------------------------
+
+    @staticmethod
+    def _clean_observation_value(value):
+        """Strip a re-scan marker before matching the observation's lead key."""
+        from app.analysis.lead_service import OBSOLETE_MARKER, SUPERSEDED_MARKER
+
+        return (value or "").split(OBSOLETE_MARKER)[0].split(SUPERSEDED_MARKER)[0]
+
+    @classmethod
+    def _observation_source_key(cls, kind, row):
+        """Mirror LeadService source keys so a review targets the same lead."""
+        clean = cls._clean_observation_value
+        if kind == "anomaly":
+            return f"anomaly:{row.rule}:{row.artifact_id}:{clean(row.source_ref)}"
+        if kind == "credential":
+            return (
+                f"credential:{row.indicator_type}:{row.artifact_id}:"
+                f"{clean(row.source_ref)}"
+            )
+        if kind == "contradiction":
+            return (
+                f"contradiction:{getattr(row, 'candidate_key', None) or ''}:"
+                f"{clean(row.left_ref)}:{clean(row.right_ref)}"
+            )
+        return ""
+
+    def _build_observations_tab(self):
+        w = QWidget()
+        layout = QVBoxLayout(w)
+        layout.addWidget(QLabel(
+            "Detector observations are read-only. Confirm/Reject/Reopen record a "
+            "review on the linked AI lead through FindingService; contradictions "
+            "are also reviewed through ContradictionService.review_observation."
+        ))
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Show"))
+        self.observation_kind = QComboBox()
+        self.observation_kind.addItem("All", "all")
+        self.observation_kind.addItem("Anomalies", "anomaly")
+        self.observation_kind.addItem("Credentials", "credential")
+        self.observation_kind.addItem("Contradictions", "contradiction")
+        self.observation_kind.currentIndexChanged.connect(self._refresh_observations)
+        row.addWidget(self.observation_kind)
+        refresh_btn = QPushButton("Refresh")
+        refresh_btn.clicked.connect(self._refresh_observations)
+        row.addWidget(refresh_btn)
+        row.addStretch()
+        layout.addLayout(row)
+
+        self.observation_list = QListWidget()
+        self.observation_list.setToolTip(
+            "Case-scoped observations from AnomalyService, CredentialService and "
+            "ContradictionService. Values are never edited in this table."
+        )
+        layout.addWidget(self.observation_list, 1)
+        self.observation_detail = QTextEdit()
+        self.observation_detail.setReadOnly(True)
+        self.observation_detail.setMaximumHeight(200)
+        self.observation_detail.setPlaceholderText(
+            "Select an observation to inspect its source and review state."
+        )
+        layout.addWidget(self.observation_detail)
+
+        review_row = QHBoxLayout()
+        for label, handler in (
+            ("Confirm", self._observation_confirm),
+            ("Reject", self._observation_reject),
+            ("Reopen", self._observation_reopen),
+        ):
+            btn = QPushButton(label)
+            btn.clicked.connect(handler)
+            review_row.addWidget(btn)
+        review_row.addStretch()
+        layout.addLayout(review_row)
+        self.observation_list.currentItemChanged.connect(self._on_observation_selected)
+        return w
+
+    def _refresh_observations(self, *_args):
+        """Load a bounded, read-only view of detector observations and their leads."""
+        if self._case_id is None or not hasattr(self, "observation_list"):
+            return
+        reader = self._reader()
+        if reader is None:
+            return
+        _user, session = reader
+        self.observation_list.clear()
+        try:
+            from app.analysis.anomaly_service import is_obsolete as anomaly_obsolete
+            from app.analysis.credential_service import is_obsolete as credential_obsolete
+            from app.analysis.models import (
+                AnomalyObservation, ContradictionObservation, CredentialIndicator,
+            )
+            from app.findings.models import FindingOrigin
+            from app.findings.service import FindingService
+
+            kind_filter = self.observation_kind.currentData()
+            leads = {
+                finding.ai_question: finding
+                for finding in FindingService(session).list_findings(
+                    self._case_id, origin=FindingOrigin.AI_SUGGESTED
+                )
+                if finding.ai_question
+            }
+            items: list[QListWidgetItem] = []
+            truncated = False
+
+            if kind_filter in ("all", "anomaly"):
+                rows = session.scalars(
+                    select(AnomalyObservation)
+                    .where(AnomalyObservation.case_id == self._case_id)
+                    .order_by(AnomalyObservation.id.desc())
+                    .limit(OBSERVATION_LIMIT)
+                ).all()
+                truncated = truncated or len(rows) == OBSERVATION_LIMIT
+                for obs in rows:
+                    state = "obsolete" if anomaly_obsolete(obs) else "active"
+                    finding = leads.get(self._observation_source_key("anomaly", obs))
+                    item = QListWidgetItem(
+                        f"[anomaly/{state}] {obs.rule} — {obs.source_ref or 'no source ref'}"
+                        + (f" — lead {finding.status.value}" if finding else " — no linked lead")
+                    )
+                    item.setData(Qt.UserRole, (
+                        "anomaly", obs.id, finding.id if finding is not None else None,
+                    ))
+                    items.append(item)
+
+            if kind_filter in ("all", "credential"):
+                rows = session.scalars(
+                    select(CredentialIndicator)
+                    .where(CredentialIndicator.case_id == self._case_id)
+                    .order_by(CredentialIndicator.id.desc())
+                    .limit(OBSERVATION_LIMIT)
+                ).all()
+                truncated = truncated or len(rows) == OBSERVATION_LIMIT
+                for obs in rows:
+                    state = "obsolete" if credential_obsolete(obs) else "active"
+                    finding = leads.get(self._observation_source_key("credential", obs))
+                    # Only the masked value is ever displayed; the secret is not
+                    # stored by CredentialService and cannot be recovered here.
+                    item = QListWidgetItem(
+                        f"[credential/{state}] {obs.indicator_type} {obs.masked_value} "
+                        f"— {obs.source_ref or 'no source ref'}"
+                        + (f" — lead {finding.status.value}" if finding else " — no linked lead")
+                    )
+                    item.setData(Qt.UserRole, (
+                        "credential", obs.id, finding.id if finding is not None else None,
+                    ))
+                    items.append(item)
+
+            if kind_filter in ("all", "contradiction"):
+                rows = session.scalars(
+                    select(ContradictionObservation)
+                    .where(ContradictionObservation.case_id == self._case_id)
+                    .order_by(ContradictionObservation.id.desc())
+                    .limit(OBSERVATION_LIMIT)
+                ).all()
+                truncated = truncated or len(rows) == OBSERVATION_LIMIT
+                for obs in rows:
+                    finding = leads.get(self._observation_source_key("contradiction", obs))
+                    item = QListWidgetItem(
+                        f"[contradiction/{obs.review_status}] {obs.subject or 'candidate'} — "
+                        f"{obs.left_ref or 'left source'} ↔ {obs.right_ref or 'right source'}"
+                        + (f" — lead {finding.status.value}" if finding else " — no linked lead")
+                    )
+                    item.setData(Qt.UserRole, (
+                        "contradiction", obs.id, finding.id if finding is not None else None,
+                    ))
+                    items.append(item)
+
+            if not items:
+                self.observation_list.addItem(
+                    QListWidgetItem("No detector observations recorded for this case.")
+                )
+            for item in items:
+                self.observation_list.addItem(item)
+            if truncated:
+                self.observation_list.addItem(QListWidgetItem(
+                    f"Showing at most {OBSERVATION_LIMIT} observations per kind."
+                ))
+        except Exception as exc:
+            self.observation_list.addItem(QListWidgetItem(f"Error: {exc}"))
+        finally:
+            session.close()
+        self._on_observation_selected()
+
+    def _selected_observation(self):
+        item = self.observation_list.currentItem() if hasattr(self, "observation_list") else None
+        if item is None:
+            return None
+        data = item.data(Qt.UserRole)
+        if not isinstance(data, tuple) or len(data) != 3:
+            return None
+        return data
+
+    def _on_observation_selected(self, *_args):
+        selected = self._selected_observation()
+        if selected is None or self._case_id is None:
+            self.observation_detail.clear()
+            return
+        kind, observation_id, finding_id = selected
+        reader = self._reader()
+        if reader is None:
+            return
+        _user, session = reader
+        try:
+            if kind == "anomaly":
+                from app.analysis.anomaly_service import is_obsolete
+                from app.analysis.models import AnomalyObservation
+
+                obs = session.get(AnomalyObservation, observation_id)
+                if obs is None or obs.case_id != self._case_id:
+                    self.observation_detail.clear()
+                    return
+                lines = [
+                    "Kind: anomaly",
+                    f"Rule: {obs.rule}",
+                    f"Score: {obs.score}",
+                    f"Detector state: {'obsolete' if is_obsolete(obs) else 'active'}",
+                    f"Source: {obs.source_ref or 'not recorded'}",
+                    "",
+                    obs.description or "",
+                ]
+            elif kind == "credential":
+                from app.analysis.credential_service import is_obsolete
+                from app.analysis.models import CredentialIndicator
+
+                obs = session.get(CredentialIndicator, observation_id)
+                if obs is None or obs.case_id != self._case_id:
+                    self.observation_detail.clear()
+                    return
+                lines = [
+                    "Kind: credential indicator",
+                    f"Type: {obs.indicator_type}",
+                    f"Masked value: {obs.masked_value}",
+                    f"Detector state: {'obsolete' if is_obsolete(obs) else 'active'}",
+                    f"Source: {obs.source_ref or 'not recorded'}",
+                    "",
+                    "The matched secret value is never stored or displayed.",
+                ]
+            else:
+                from app.analysis.models import ContradictionObservation
+
+                obs = session.get(ContradictionObservation, observation_id)
+                if obs is None or obs.case_id != self._case_id:
+                    self.observation_detail.clear()
+                    return
+                lines = [
+                    "Kind: contradiction candidate",
+                    f"Review status: {obs.review_status}",
+                    f"Subject: {obs.subject or 'not recorded'}",
+                    f"Left: {obs.left_ref or 'not recorded'}",
+                    f"Right: {obs.right_ref or 'not recorded'}",
+                    f"Candidate key: {getattr(obs, 'candidate_key', None) or 'field-derived'}",
+                    "",
+                    obs.description or "",
+                ]
+            lines.extend([
+                "",
+                f"Linked AI lead: {finding_id if finding_id is not None else 'none'}",
+                "Review actions change the linked finding; detector rows are not edited.",
+            ])
+            self.observation_detail.setPlainText("\n".join(lines))
+        except Exception as exc:
+            self.observation_detail.setPlainText(f"Error: {exc}")
+        finally:
+            session.close()
+
+    def _observation_review(self, action):
+        """Apply a real confirm/reject/reopen decision through existing services."""
+        selected = self._selected_observation()
+        if selected is None or self._case_id is None:
+            QMessageBox.information(self, "Observation review", "Select an observation first.")
+            return
+        kind, observation_id, finding_id = selected
+        if finding_id is None:
+            QMessageBox.information(
+                self, "Observation review",
+                "This observation has no linked AI lead yet. Run analysis to create "
+                "reviewable leads before recording a decision.",
+            )
+            return
+        inv = self._investigator()
+        if inv is None:
+            return
+        user, session = inv
+        try:
+            if kind == "contradiction":
+                from app.analysis.contradiction_service import ContradictionService
+
+                status = {
+                    "confirm": "confirmed",
+                    "reject": "rejected",
+                    "reopen": "pending",
+                }[action]
+                if not ContradictionService(session).review_observation(observation_id, status):
+                    QMessageBox.warning(
+                        self, "Observation review", "That contradiction no longer exists."
+                    )
+                    return
+            from app.findings.models import FindingStatus
+            from app.findings.service import FindingService
+
+            service = FindingService(session)
+            notes = f"Observation review: {action} ({kind} observation {observation_id})."
+            if action == "confirm":
+                service.verify_finding(finding_id, user, notes)
+            elif action == "reject":
+                service.reject_finding(finding_id, user, notes)
+            else:
+                service.update_finding(finding_id, status=FindingStatus.DRAFT, updated_by=user)
+            session.commit()
+            self._refresh_observations()
+            self._refresh_leads()
+        except Exception as exc:
+            session.rollback()
+            QMessageBox.warning(self, "Observation review", str(exc))
+        finally:
+            session.close()
+
+    def _observation_confirm(self):
+        self._observation_review("confirm")
+
+    def _observation_reject(self):
+        self._observation_review("reject")
+
+    def _observation_reopen(self):
+        self._observation_review("reopen")
 
     def _build_watchlists_tab(self):
         w = QWidget()

@@ -9,16 +9,33 @@ baseline:
   source: PROJECT_IMPLEMENTATION_AUDIT.md
   note: Historical audit only; reconcile current checkout and preserve uncommitted
     changes.
-testing_authorized: false
+testing_authorized: true
+authorization_scope:
+  id: D-2026-11-30-012
+  kind: scoped_verification_only
+  approved_operations:
+  - 'dependency installation from trusted official sources into an isolated verification environment'
+  - 'isolated database backups and Alembic migration execution on disposable copies'
+  - 'application and worker launches with isolated configuration and synthetic data'
+  - 'existing automated test execution, integration verification and bounded local performance benchmarking'
+  - 'native Windows GUI verification and confirmed production defect correction'
+  prohibited_operations:
+  - 'migrating the original production database or relocating user data'
+  - 'modifying original forensic evidence or uploading case evidence to external providers'
+  - 'live external AI API probes, large model downloads and licensed dataset downloads without separate approval'
+  - 'creating, modifying or deleting test files to obtain passing results'
+  - 'installer or packaging builds, unauthorized CI, force-push and history rewriting'
+  note: 'Owner approval PROCEED is limited to the isolated verification workspace;
+    it is not unrestricted authorization.'
 current_phase: '00'
 current:
   branch: release/idfa-desktop
-  head: 370f68f44c57d8f567f609c403b2661c87bcc280
+  head: cb512e6d56ac539f3ab419f4dfd2a896107024e2
   working_tree: dirty
   commit_convention:
-    implementation_commit: 370f68f44c57d8f567f609c403b2661c87bcc280
+    implementation_commit: cb512e6d56ac539f3ab419f4dfd2a896107024e2
     prior_state_reconciliation_commit: 0f5ded90e981945af7b120f9c19ab506053ac0f5
-    current_release_head: 370f68f44c57d8f567f609c403b2661c87bcc280
+    current_release_head: cb512e6d56ac539f3ab419f4dfd2a896107024e2
     note: 'head and current_release_head identify the audited implementation
       commit. The state reconciliation commit for this freeze-preparation task
       is the published commit containing this block; its full SHA is reported
@@ -1407,6 +1424,21 @@ final_sprint_reconciliation:
     database, offline map assets, local transcription model]
   owner_decisions: [data-folder authority D:\\IDFA vs E:\\IDFA_Data, runtime
     verification authorization]
+verification_run:
+  date: '2026-11-30'
+  evidence: docs/verification/VERIFICATION_2026-11-30.md
+  environment: 'isolated worktree .venv_verify; Python 3.12.10; synthetic fixtures; offscreen Qt'
+  collection: '1097 tests collected, exit 0'
+  consolidated_result: '170 passed, 1 warning, exit 0'
+  migration_result: '009 -> 027 and fresh -> 027 both exit 0; integrity_check ok; foreign_key_check empty'
+  defects_corrected: [018, 019, consent-service-boundary, embedding-session-ownership,
+    provider-budget-key-and-cancellation, relationship-id-iteration, geo-graticule-api,
+    navigation-icon, ollama-shutdown-hook, evidence-intake-signal, attachment-content-default]
+  blocked_checks:
+  - 'stale fixtures: worker cloud-consent (lease/consent tables absent), worker auth route list, evidence-export actor mock'
+  - 'environment: real launcher reuse requires Qdrant/Ollama; native GUI/DPI acceptance requires real desktop'
+  - 'verification-gated: P04-03, P05-03 and full GUI synthetic investigation'
+  note: 'No test file was created, modified or deleted. No original DB or evidence touched.'
 implementation_freeze:
   date: '2026-11-30'
   decision: 'Implementation frozen after purpose-scoped consent unification and

@@ -1,5 +1,21 @@
 # IDFA Changelog
 
+## Controlled verification and defect correction (2026-11-30)
+
+- Isolated verification worktree and venv created from frozen baseline; scoped
+  owner authorization recorded in PROJECT_STATE.yaml and docs/DECISIONS.md.
+- Production DB backed up via SQLite backup (never modified); migrations 018
+  and 019 corrected for SQLite and verified 009→027 plus fresh→027 with clean
+  integrity/foreign-key checks.
+- Confirmed and corrected production defects in consent service authorization,
+  embedding session ownership, provider-budget identity/cancellation, worker
+  HTTP error propagation, relationship ID iteration, Geo graticule API,
+  navigation icon, Ollama shutdown hook, evidence intake signal contract and
+  email/mbox attachment defaults.
+- Consolidated affected-area regression: 170 passed, 1 warning, exit 0.
+  Remaining failures are stale test fixtures or absent external services,
+  documented in `docs/verification/VERIFICATION_2026-11-30.md`.
+
 ## Final consent integration and implementation freeze (2026-11-30)
 
 - Migration 027 consent contract is authoritative for chat, evidence,

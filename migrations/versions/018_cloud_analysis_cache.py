@@ -27,16 +27,18 @@ def upgrade() -> None:
         sa.Column("context_version", sa.String(length=32), nullable=False),
         sa.Column("result_json", sa.Text(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        # SQLite cannot ALTER a table to add a constraint. Declaring the unique
+        # key in CREATE TABLE preserves the original contract and works on
+        # fresh and upgraded databases without a batch rebuild.
+        sa.UniqueConstraint(
+            "case_id", "input_hash", "provider", "endpoint", "model",
+            "prompt_version", "schema_version", "context_version",
+            name="uq_cloud_analysis_cache",
+        ),
     )
     op.create_index("ix_cloud_cache_case", "cloud_analysis_cache", ["case_id"])
-    op.create_unique_constraint(
-        "uq_cloud_analysis_cache",
-        "cloud_analysis_cache",
-        ["case_id", "input_hash", "provider", "endpoint", "model", "prompt_version", "schema_version", "context_version"],
-    )
 
 
 def downgrade() -> None:
-    op.drop_constraint("uq_cloud_analysis_cache", "cloud_analysis_cache", type_="unique")
     op.drop_index("ix_cloud_cache_case", table_name="cloud_analysis_cache")
     op.drop_table("cloud_analysis_cache")

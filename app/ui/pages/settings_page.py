@@ -2073,7 +2073,7 @@ class SettingsPage(ResponsivePage):
             scope = destination_scope(purpose, **destination)
             already = next(
                 (
-                    row for row in list_consents(session, case_id, purpose)
+                    row for row in list_consents(session, case_id, user, purpose)
                     if row.scope_hash == scope and row.revoked_at is None
                 ),
                 None,
@@ -2195,10 +2195,11 @@ class SettingsPage(ResponsivePage):
         )
         session = get_session_factory()()
         try:
-            can_write = self._consent_can_write(session, self._consent_user(), case_id)
+            user = self._consent_user()
+            can_write = self._consent_can_write(session, user, case_id)
             self.consent_grant_btn.setEnabled(can_write)
             self.consent_fill_btn.setEnabled(can_write)
-            rows = list_consents(session, case_id)
+            rows = list_consents(session, case_id, user)
             for row in rows:
                 actor = self._consent_actor_name(session, row.authorized_by_id)
                 if row.revoked_at is not None:

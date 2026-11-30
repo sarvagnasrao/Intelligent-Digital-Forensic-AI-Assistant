@@ -886,7 +886,7 @@ class AnalysisService:
         self._check_cancelled(job)
         self._progress(job, 92, "relationships", "Linking shared entities")
         analysis = self.config.analysis
-        artifact_ids = [artifact.id for artifact in self.session.execute(
+        artifact_ids = [int(pk) for pk in self.session.execute(
             select(Artifact.id).where(
                 Artifact.case_id == job.case_id,
                 Artifact.evidence_id == job.evidence_id,

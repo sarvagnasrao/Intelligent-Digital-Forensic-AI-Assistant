@@ -486,18 +486,29 @@ class SearchService:
         return True
 
     async def _get_embedding(self, text_value: str, case_id: int | None = None) -> list[float]:
-        """Embed one query string, carrying case context for cloud consent."""
+        """Embed one query string.
+
+        Cloud disclosure carries case/session context; local embedding keeps the
+        original one-argument contract used by existing callers and tests.
+        """
         from app.ai.embeddings import embed_text
 
-        return embed_text(
-            text_value, config=self.config, session=self.session, case_id=case_id
-        )
+        if getattr(self.config.embeddings, "provider", "ollama") == "openai":
+            return embed_text(
+                text_value, config=self.config, session=self.session, case_id=case_id
+            )
+        return embed_text(text_value)
 
     async def _get_embeddings(self, texts: list[str]) -> list[list[float]]:
         """Embed several strings in one call."""
         from app.ai.embeddings import embed_texts
 
-        return embed_texts(texts, config=self.config, session=self.session, case_id=getattr(self, "_index_case_id", None))
+        if getattr(self.config.embeddings, "provider", "ollama") == "openai":
+            return embed_texts(
+                texts, config=self.config, session=self.session,
+                case_id=getattr(self, "_index_case_id", None),
+            )
+        return embed_texts(texts)
 
     def _check_case_embeddings(self, case_id: int) -> None:
         from app.ai.embeddings import INDEXING_PENDING, cloud_embeddings_authorized

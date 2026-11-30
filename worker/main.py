@@ -776,6 +776,7 @@ def _verify_purpose_cloud_consent(
     scope = destination_scope(purpose, provider, connection_id, endpoint, model)
     if not EVIDENCE_DB_PATH:
         raise ConsentError("no application database is configured")
+    legacy_allowed = False
     try:
         connection = sqlite3.connect(
             f"{Path(EVIDENCE_DB_PATH).resolve().as_uri()}?mode=ro",
@@ -801,6 +802,10 @@ def _verify_purpose_cloud_consent(
             raise ConsentError(
                 f"no active {purpose} consent for this cloud destination"
             )
+        # Safe transition: before migration 027 there is no purpose-scoped row
+        # to revoke. Only chat/evidence may use the legacy case flag, and only
+        # until the consent table exists; planning and embeddings stay closed.
+        legacy_allowed = purpose in ("chat", "evidence")
     except sqlite3.Error as exc:
         raise ConsentError("application database is unavailable") from exc
     finally:
@@ -808,6 +813,15 @@ def _verify_purpose_cloud_consent(
             connection.close()
         except Exception:
             pass
+    if legacy_allowed:
+        evidence_scope = None
+        if purpose == "evidence":
+            evidence_scope = hashlib.sha256(json.dumps(
+                [connection_id, endpoint, model],
+                ensure_ascii=False, separators=(",", ":"),
+            ).encode("utf-8")).hexdigest()
+        _verify_cloud_consent(case_id, evidence_scope=evidence_scope)
+        return
     raise ConsentError(f"{purpose} cloud consent requires migration 027")
 
 
@@ -1105,9 +1119,14 @@ def _raw_image_parts(path: Path) -> list[Path]:
             break
         paths.append(part)
         number += 1
+    # Use a literal stem match: a glob pattern would interpret regex/glob
+    # metacharacters in a legitimate image name and could miss a later segment,
+    # silently accepting a gapped split image. Anchor the suffix to the stem.
+    later_pattern = re.compile(re.escape(first.stem) + r"\.(\d{3})$", re.IGNORECASE)
     later = [
-        candidate for candidate in first.parent.glob(f"{first.stem}.*")
-        if (candidate_match := re.search(r"\.(\d{3})$", candidate.name))
+        candidate for candidate in first.parent.iterdir()
+        if candidate.is_file()
+        and (candidate_match := later_pattern.fullmatch(candidate.name))
         and int(candidate_match.group(1)) > len(paths)
     ]
     if later or selected > len(paths):
@@ -3133,7 +3152,7 @@ async def generate(request: GenerateRequest):
     if provider not in ("ollama", "openai"):
         raise HTTPException(status_code=400, detail="Unsupported AI provider")
     cloud: CloudProviderConfig | None = None
-    chat_connection_id = request.case_chat_connection_id or "default"
+    chat_connection_id = request.case_chat_connection_id or "cloud"
     request_purpose = (
         "planning" if str(request.mode or "").strip().casefold() == "raw" else "chat"
     )
@@ -3147,6 +3166,16 @@ async def generate(request: GenerateRequest):
                 )
         except ProviderConfigError as exc:
             raise _deny_cloud(str(exc), _CONFIG_DENIAL) from exc
+        # Fail fast before leasing when consent is already absent; the exact
+        # check is repeated inside the lease immediately before transmission.
+        try:
+            _verify_purpose_cloud_consent(
+                request.case_id, request_purpose,
+                connection_id=chat_connection_id,
+                endpoint=cloud.base_url, model=request.model or "",
+            )
+        except ConsentError as exc:
+            raise _deny_cloud(str(exc)) from exc
 
     started = time.perf_counter()
     try:
@@ -3542,6 +3571,11 @@ Additional grounding requirements:
         # the investigator, not a stack trace for the worker log.
         print(f"Ollama error: {e}")
         return GenerateResponse(success=False, error=str(e), reason_code="provider_error")
+
+    except HTTPException:
+        # Consent denials (403) and reservation failures (503) are HTTP states,
+        # never convert them into a successful 200 response body.
+        raise
 
     except Exception as e:
         if cloud is not None:

@@ -55,6 +55,7 @@ from app.ui.pages import (
 )
 from app.ui.theme.manager import ThemeManager
 from app.util.ollama_service import ensure_running as ensure_ollama_running
+from app.util.ollama_service import stop_managed as stop_managed_ollama
 
 _GLOBAL_PAGES: tuple[tuple[str, str, bool], ...] = (
     ("cases", "Case Management", False),
@@ -925,6 +926,14 @@ class NavigationController(QObject):
                     logging.getLogger(__name__).warning(
                         "A shell failed to release its session", exc_info=True
                     )
+        # Only an IDFA-launched server is stopped; stop_managed verifies
+        # ownership before terminating anything.
+        try:
+            stop_managed_ollama()
+        except Exception:  # noqa: BLE001 - shutdown must not raise
+            logging.getLogger(__name__).warning(
+                "Could not stop the managed Ollama server", exc_info=True
+            )
         leftover = qt_threads.stop_all(wait_ms=3000)
         if leftover:
             logging.getLogger(__name__).warning(

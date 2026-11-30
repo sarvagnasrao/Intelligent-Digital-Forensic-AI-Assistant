@@ -75,14 +75,15 @@ def cloud_embeddings_authorized(session, case_id: int | None, config=None) -> bo
         return False
 
 
-async def _cloud_embed(config, key, body, timeout, *, session, case_id, destination):
+async def _cloud_embed(config, key, body, timeout, *, bind, case_id, destination):
     """Send one embedding request under the authoritative provider lease.
 
     The exact purpose/destination consent check is performed INSIDE the leased
-    action, immediately before the HTTP transmission (the same pattern as the
-    worker's ``/analysis/cloud-passage`` route). A revocation after the lease
-    was acquired therefore still blocks egress. A failed check raises: there is
-    no legacy fallback and no silent switch to a local provider.
+    action, immediately before the HTTP transmission, on a FRESH session bound
+    to the caller's engine. The caller's Session is never used from this worker
+    thread and may hold an older read snapshot in WAL mode; the fresh session
+    therefore sees a revocation committed while the request waited for a lease.
+    A failed check raises: no legacy fallback, no silent local provider switch.
     """
     from app.analysis.cloud_scheduler import get_semaphore, pace_request
     from app.analysis.provider_budget import with_lease
@@ -96,17 +97,24 @@ async def _cloud_embed(config, key, body, timeout, *, session, case_id, destinat
             # Re-verify inside the lease, immediately before transmitting, so
             # a revocation after lease acquisition cannot let text leave the
             # machine. No text is sent unless authorize() returns True.
+            from sqlalchemy.orm import Session
+
             from app.analysis.cloud_consent import authorize
 
-            if not authorize(
-                session,
-                case_id,
-                "embeddings",
-                provider=destination["provider"],
-                connection_id=destination["connection_id"],
-                endpoint=destination["endpoint"],
-                model=destination["model"],
-            ):
+            consent_session = Session(bind=bind)
+            try:
+                allowed = authorize(
+                    consent_session,
+                    case_id,
+                    "embeddings",
+                    provider=destination["provider"],
+                    connection_id=destination["connection_id"],
+                    endpoint=destination["endpoint"],
+                    model=destination["model"],
+                )
+            finally:
+                consent_session.close()
+            if not allowed:
                 raise EmbeddingError(
                     "Cloud embedding consent was revoked before transmission; "
                     "no text was sent."
@@ -266,10 +274,17 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
     unique_texts: list[str] = []
     occurrence_map: list[int] = []
     for value in prepared:
-        if value not in unique_index:
-            unique_index[value] = len(unique_texts)
-            unique_texts.append(value)
-        occurrence_map.append(unique_index[value])
+        # Blank placeholders are synthetic per-item metadata, not a repeated
+        # source passage. Keep each occurrence so callers can account for every
+        # artifact and tests can observe one request slot per blank item.
+        if value != " " and value in unique_index:
+            occurrence_map.append(unique_index[value])
+            continue
+        index = len(unique_texts)
+        unique_texts.append(value)
+        if value != " ":
+            unique_index[value] = index
+        occurrence_map.append(index)
 
     import hashlib
     import json
@@ -382,29 +397,35 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
                             asyncio.run,
                             _cloud_embed(
                                 config, key, body, timeout,
-                                session=session, case_id=case_id, destination=destination,
+                                bind=session.get_bind(), case_id=case_id,
+                                destination=destination,
                             ),
                         )
                         response = future.result(timeout=timeout + 30)
                 except Exception as exc:
                     raise EmbeddingError(f"Cloud embedding request failed: {exc}") from exc
             else:
-                response = _http_client().post(
-                    f"{ollama_host}/api/embed",
-                    json={
-                        "model": model, "input": chunk,
-                        "options": {"num_gpu": _num_gpu_layers()},
-                    },
-                    timeout=timeout,
-                )
+                try:
+                    response = httpx.post(
+                        f"{ollama_host}/api/embed",
+                        json={
+                            "model": model, "input": chunk,
+                            "options": {"num_gpu": _num_gpu_layers()},
+                        },
+                        timeout=timeout,
+                    )
+                except OSError as exc:
+                    raise EmbeddingError(
+                        f"Could not reach Ollama at {ollama_host}: {exc}"
+                    ) from exc
         except Exception as exc:
             if isinstance(exc, EmbeddingError):
                 raise
             raise EmbeddingError(f"Embedding request failed: {exc}") from exc
         if response.status_code != 200:
             raise EmbeddingError(
-                f"Embedding endpoint returned HTTP {response.status_code}: "
-                f"{response.text[:200]}"
+                f"Embedding endpoint returned HTTP {response.status_code} "
+                f"for model {model}: {response.text[:200]}"
             )
         data = response.json()
         batch_vectors = data.get("embeddings") or data.get("data") or []

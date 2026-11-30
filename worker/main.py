@@ -3201,6 +3201,7 @@ async def generate(request: GenerateRequest):
 
         context = ""
         citations: list[dict] = []
+        included: list[dict] = []
         context_warnings: list[str] = []
         context_truncated = False
         if evidence_mode:
@@ -3484,7 +3485,8 @@ Additional grounding requirements:
                     "The answer contains an unverified source or passage reference; "
                     "check it against the supplied sources."
                 )
-                answer += "\n\nWarning: " + citation_warning
+                # Advisory warnings are returned in dedicated response fields;
+                # never rewrite the model's answer with worker-authored text.
             else:
                 # Claim-support check: a cited sentence must share a distinctive
                 # literal term with the passage it cites. This cannot prove
@@ -3516,7 +3518,8 @@ Additional grounding requirements:
                         f"{unsupported} cited sentence(s) share no distinctive term with the "
                         "cited passage; treat those claims as unverified."
                     )
-                    answer += "\n\nWarning: " + citation_warning
+                    # Advisory warnings are returned in dedicated response fields;
+                # never rewrite the model's answer with worker-authored text.
                 # Literal quote verification against the exact passages that
                 # were included in the prompt (not the untruncated source).
                 included_passages = {
@@ -3539,18 +3542,9 @@ Additional grounding requirements:
                             (citation_warning + " " + quote_warning)
                             if citation_warning else quote_warning
                         )
-                        answer += "\n\nWarning: " + quote_warning
-            if context_warning and not re.search(
-                r"insufficient|cannot|unable|unverified|not (?:confirmed|proven)|may |might |appears",
-                answer,
-                re.IGNORECASE,
-            ):
-                answer += (
-                    "\n\nWarning: The evidence context was incomplete or truncated; "
-                    "this answer is not a complete verification."
-                )
-            if truncated:
-                answer += "\n\nWarning: The model stopped at its output limit; this answer is incomplete."
+                        # Kept in citation_warning; the answer stays model-authored.
+            # Context and truncation limitations remain in their dedicated
+            # response fields; the answer is never silently rewritten.
 
         return GenerateResponse(
             success=True,

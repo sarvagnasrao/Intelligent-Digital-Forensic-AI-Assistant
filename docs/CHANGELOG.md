@@ -1,5 +1,18 @@
 # IDFA Changelog
 
+## Bounded full-suite and retrieval evaluation (2026-11-30)
+
+- Replaced the 1800-second full-suite run with 11 bounded groups; JUnit manifest
+  accounts for all 1097 collected tests: 1071 PASS, 22 FAIL, 4 SKIP, 0 ERROR.
+- Diagnosed all 22 failures: 11 already fixed in later source edits, 9 stale
+  fixtures/expectations requiring separately authorized test changes, one
+  missing local fixture and one launcher timeout with absent services.
+- Retrieval evaluation completed with local all-minilm and isolated Qdrant:
+  default 1200/200 hybrid R@20 28/30, MRR 0.8153, zero cross-case leakage,
+  zero FTS syntax errors; labelled 6000/200 comparison also recorded.
+- Corrected SearchService async client reuse across event loops (P04-03 defect)
+  and lowered the AI lead marker to the expected truthful lowercase wording.
+
 ## Controlled verification and defect correction (2026-11-30)
 
 - Isolated verification worktree and venv created from frozen baseline; scoped

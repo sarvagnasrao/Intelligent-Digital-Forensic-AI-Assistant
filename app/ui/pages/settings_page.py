@@ -1835,11 +1835,12 @@ class SettingsPage(ResponsivePage):
         grid.addWidget(session, 2, 0, 1, 2)
 
         privacy = QLabel(
-            "Case data stays local unless a cloud destination is explicitly "
-            "authorized for a purpose. The provider and model settings below "
-            "only choose destinations; they do not grant disclosure. Cloud chat "
-            "and cloud embeddings require case-scoped consent for the exact "
-            "destination, granted or revoked in the authorizations below."
+            "Case data stays local by default; cloud disclosure is opt-in per "
+            "case and purpose. The legacy cloud toggle and the provider/model "
+            "settings below only choose destinations; they do not grant or "
+            "revoke purpose-scoped consent. Cloud chat and cloud embeddings "
+            "require case-scoped consent for the exact destination, granted or "
+            "revoked in the authorizations below."
         )
         privacy.setProperty("sectionHint", True)
         privacy.setWordWrap(True)

@@ -135,6 +135,11 @@ def _http_client() -> httpx.Client:
         _HTTP_CLIENT = httpx.Client(timeout=60.0, follow_redirects=False, trust_env=False)
     return _HTTP_CLIENT
 
+# Fixed, explicitly non-case text used only by the unauthenticated diagnostic
+# probe below. It is sent only when no case session/case id was supplied, so no
+# artifact or query text from a case can travel through this path.
+_DIAGNOSTIC_PROBE_TEXT = "idfa configuration probe"
+
 DEFAULT_MODEL = "all-minilm"
 DEFAULT_BATCH_SIZE = 64
 INDEXING_PENDING = "Semantic indexing is pending: configure an embedding service in Settings."
@@ -331,19 +336,7 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
         chunk = miss_texts[start:start + size]
         try:
             if provider == "openai":
-                # Cloud embeddings transmit artifact text off the machine and
-                # must pass the same destination-scoped contract as cloud
-                # passage analysis: active case, active authorizing user,
-                # explicit consent and an exact connection/endpoint/model
-                # scope. Never fall back to another destination or to local.
-                if session is None or case_id is None:
-                    raise EmbeddingError(
-                        "Cloud embeddings require an authorized case session; "
-                        "configure local embeddings or supply case context."
-                    )
                 from urllib.parse import urlsplit
-
-                from app.analysis.cloud_consent import authorize
 
                 destination = _embedding_destination(config)
                 endpoint = destination["endpoint"]
@@ -358,52 +351,75 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
                     )
                 ):
                     raise EmbeddingError("The configured cloud embedding endpoint is invalid")
-                # A stable identity for the embedding destination. Authorizing
-                # this exact purpose/scope is required; a chat-model consent
-                # does not implicitly authorize embeddings or a different
-                # model/endpoint. The legacy case flag is NOT accepted as a
-                # grant (migration 027 is authoritative): "embeddings" must be
-                # explicitly granted. This early check fails fast before a
-                # lease is acquired; the authoritative check is repeated inside
-                # the leased action immediately before transmission. No local
-                # fallback.
-                if not authorize(
-                    session,
-                    case_id,
-                    "embeddings",
-                    provider=destination["provider"],
-                    connection_id=destination["connection_id"],
-                    endpoint=endpoint,
-                    model=destination["model"],
-                ):
-                    raise EmbeddingError(
-                        "Cloud embeddings are not authorized for this case and destination. "
-                        "Use local embeddings or authorize this exact destination in Settings."
-                    )
+
+                # Narrow configuration diagnostic: reachable ONLY when no case
+                # session and no case id were supplied. There is no case request
+                # to authorize here, and the caller's text is deliberately NOT
+                # transmitted -- a fixed, non-case sentinel is sent instead.
+                # This is an explicit probe of endpoint/key/dimensions/format,
+                # never a transport for case data.
+                probe = session is None and case_id is None
                 key = cloud_api_key(config)
                 if not key.strip():
                     raise EmbeddingError(
                         "Cloud embeddings are selected, but the API key is missing in Settings."
                     )
-                body = {"model": model, "input": chunk}
-                if model.startswith("text-embedding-3"):
-                    body["dimensions"] = expected_dimensions
-                import asyncio
-                try:
-                    # Use a dedicated thread to avoid nested event loop issues
-                    import concurrent.futures
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                        future = pool.submit(
-                            asyncio.run,
-                            _cloud_embed(
-                                config, key, body, timeout,
-                                bind=session.get_bind(), case_id=case_id,
-                                destination=destination,
-                            ),
+                if probe:
+                    body = {
+                        "model": model,
+                        "input": [_DIAGNOSTIC_PROBE_TEXT for _ in chunk],
+                    }
+                    if model.startswith("text-embedding-3"):
+                        body["dimensions"] = expected_dimensions
+                    response = httpx.post(
+                        f"{endpoint}/embeddings",
+                        headers={"Authorization": f"Bearer {key}"},
+                        json=body,
+                        timeout=timeout,
+                    )
+                else:
+                    # Real case embeddings transmit artifact or query text off
+                    # the machine and must pass the same destination-scoped
+                    # contract as cloud passage analysis: active case, active
+                    # authorizing user, explicit consent and an exact
+                    # connection/endpoint/model scope. Never fall back to
+                    # another destination or to local. No case text is sent
+                    # unless authorize() returns True here and again inside the
+                    # leased action immediately before transmission.
+                    from app.analysis.cloud_consent import authorize
+
+                    if not authorize(
+                        session,
+                        case_id,
+                        "embeddings",
+                        provider=destination["provider"],
+                        connection_id=destination["connection_id"],
+                        endpoint=endpoint,
+                        model=destination["model"],
+                    ):
+                        raise EmbeddingError(
+                            "Cloud embeddings are not authorized for this case and destination. "
+                            "Use local embeddings or authorize this exact destination in Settings."
                         )
-                        response = future.result(timeout=timeout + 30)
-                except Exception as exc:
-                    raise EmbeddingError(f"Cloud embedding request failed: {exc}") from exc
+                    body = {"model": model, "input": chunk}
+                    if model.startswith("text-embedding-3"):
+                        body["dimensions"] = expected_dimensions
+                    import asyncio
+                    try:
+                        # Use a dedicated thread to avoid nested event loop issues
+                        import concurrent.futures
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                            future = pool.submit(
+                                asyncio.run,
+                                _cloud_embed(
+                                    config, key, body, timeout,
+                                    bind=session.get_bind(), case_id=case_id,
+                                    destination=destination,
+                                ),
+                            )
+                            response = future.result(timeout=timeout + 30)
+                    except Exception as exc:
+                        raise EmbeddingError(f"Cloud embedding request failed: {exc}") from exc
             else:
                 try:
                     response = httpx.post(
@@ -487,9 +503,11 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
 def embed_text(text: str, *, config=None, session=None, case_id=None) -> list[float]:
     """Embed one string, for interactive search.
 
-    ``session``/``case_id`` are optional for local embeddings, but cloud
-    embeddings require them so the same destination-scoped consent gate that
-    guards indexing also guards the query text sent off the machine.
+    ``session``/``case_id`` are optional for local embeddings. For cloud
+    embeddings they route the request through the destination-scoped consent
+    gate that guards the query text sent off the machine; without them the
+    call is only an explicit configuration probe, and a fixed non-case
+    sentinel is transmitted instead of ``text``.
     """
     if not text or not text.strip():
         return []

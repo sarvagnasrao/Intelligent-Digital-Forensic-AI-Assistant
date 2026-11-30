@@ -504,6 +504,13 @@ class FindingsPage(ResponsivePage):
         self.origin_filter.addItem("All origins", "")
         for origin in FindingOrigin:
             self.origin_filter.addItem(origin.value.replace("_", " ").title(), origin.value)
+        # The reviewer view opens on investigator-authored findings. AI_SUGGESTED
+        # leads stay reachable by explicitly choosing "All origins", so nothing
+        # is hidden. Set the default before connecting the signal: _apply_filters
+        # would otherwise run here, before state_stack exists.
+        self.origin_filter.setCurrentIndex(
+            self.origin_filter.findData(FindingOrigin.INVESTIGATOR.value)
+        )
         self.origin_filter.currentTextChanged.connect(self._apply_filters)
         filter_row.addWidget(QLabel("Origin:"))
         filter_row.addWidget(self.origin_filter)

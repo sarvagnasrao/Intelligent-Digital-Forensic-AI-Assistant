@@ -159,6 +159,9 @@ class LeadService:
         finding_service: FindingService,
     ) -> int:
         """Create one evidence-linked draft finding, or reuse an existing one."""
+        # AI-suggested leads are hypotheses, never verified facts. The marker is
+        # part of the stored description so every consumer sees the limitation.
+        description = f"{description}\nunverified lead hypothesis; verify against source evidence."
         # Dedup by stable source identity. A verified/rejected finding is simply
         # left alone: no update, no overwrite, no new row.
         if self.session.scalar(
@@ -166,10 +169,15 @@ class LeadService:
         ) is not None:
             return 0
 
+        # One supporting artifact must produce one citation and one link. A
+        # repeated source id would violate ``uq_finding_artifact_link`` on flush
+        # (and leave the session needing a rollback); de-duplicate by identity
+        # while preserving the original order of the provenance list.
+        source_ids = list(dict.fromkeys(
+            artifact_id for artifact_id in artifact_ids if artifact_id is not None
+        ))
         citations = []
-        for artifact_id in artifact_ids:
-            if artifact_id is None:
-                continue
+        for artifact_id in source_ids:
             citations.append({
                 "artifact_id": artifact_id,
                 "name": source_ref or f"artifact {artifact_id}",
@@ -208,9 +216,7 @@ class LeadService:
             self.session.add(finding)
             self.session.flush()
 
-        for artifact_id in artifact_ids:
-            if artifact_id is None:
-                continue
+        for artifact_id in source_ids:
             if author is not None:
                 try:
                     finding_service.link_artifact(finding.id, artifact_id, actor=author)

@@ -609,46 +609,25 @@ class RelationshipBuilder:
             stats.duplicates = len(duplicates)
             pairs.update(duplicates)
 
-        # Only load existing edges touching the affected neighbourhood.
-        from sqlalchemy import or_
-
-        affected_values = set(values)
-        for batch in _batched(affected):
-            affected_values.update(
-                str(row.artifact_id).lower() for row in self.session.execute(
-                    select(Artifact.artifact_id).where(Artifact.id.in_(batch))
-                ).all()
-            )
-
-        # Indexed support lookup: query the normalized support table for edges
-        # whose supporting artifacts are affected. This replaces fragile JSON
-        # LIKE matching that could correlate unrelated numeric IDs.
-        support_rel_ids: set[int] = set()
-        for batch in _batched(affected):
-            support_rel_ids.update(self.session.execute(
-                select(RelationshipSupport.relationship_id)
-                .join(
-                    EntityRelationship,
-                    RelationshipSupport.relationship_id == EntityRelationship.id,
-                )
-                .where(
-                    EntityRelationship.case_id == self.case_id,
-                    RelationshipSupport.artifact_id.in_(batch),
-                )
-            ).scalars().all())
-        # The falsy seed keeps the OR valid when no value or support was found.
-        conditions = [EntityRelationship.id.in_([])]
-        for batch in _batched(affected_values):
-            conditions.append(EntityRelationship.left_value.in_(batch))
-            conditions.append(EntityRelationship.right_value.in_(batch))
-        for batch in _batched(support_rel_ids):
-            conditions.append(EntityRelationship.id.in_(batch))
+        # Match computed pairs against EVERY edge in the case, keyed by stable
+        # identity. An incremental run recomputes the whole affected
+        # neighbourhood -- including artifacts from a previously analysed
+        # evidence item that happen to share a value with this one. Such an edge
+        # was created by an earlier job whose affected artifact ids do not
+        # overlap this job's ids, so filtering ``existing`` by affected values /
+        # support ids made it invisible and the same identity was INSERTed a
+        # second time. That violates ``uq_relationship_case_pair`` on flush and
+        # leaves the session needing a rollback (PendingRollbackError on the
+        # next statement). Rebuild already loads the full case for exactly this
+        # reason; do the same here. Edges outside the neighbourhood are only
+        # read -- the deletion loop below still restricts writes to edges whose
+        # provenance intersects ``neighborhood``, so decisions and provenance
+        # outside it are untouched.
         existing = {
             relationship_identity_for_row(row): row
             for row in self.session.execute(
                 select(EntityRelationship).where(
-                    EntityRelationship.case_id == self.case_id,
-                    or_(*conditions),
+                    EntityRelationship.case_id == self.case_id
                 )
             ).scalars()
         }

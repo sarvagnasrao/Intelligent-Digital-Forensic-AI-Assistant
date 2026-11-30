@@ -19,6 +19,7 @@ Accuracy notes, because each of these used to make a correct query miss:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -377,16 +378,34 @@ class SearchService:
         self.session = session
         self.config = get_config()
         self._client: httpx.AsyncClient | None = None
+        self._client_loop_id: int | None = None
 
     @property
     def client(self) -> httpx.AsyncClient:
-        if self._client is None:
+        """Return an HTTP client bound to the currently running event loop.
+
+        Callers such as the retrieval evaluator drive each query with a fresh
+        ``asyncio.run``. An httpx AsyncClient created in a previous loop cannot
+        be reused after that loop closes, so recreate it when the loop changes.
+        """
+        try:
+            loop_id = id(asyncio.get_running_loop())
+        except RuntimeError:
+            loop_id = None
+        if self._client is None or self._client_loop_id != loop_id:
             self._client = httpx.AsyncClient(timeout=30.0)
+            self._client_loop_id = loop_id
         return self._client
 
     async def close(self):
-        if self._client:
-            await self._client.aclose()
+        client, self._client, self._client_loop_id = self._client, None, None
+        if client is not None:
+            try:
+                await client.aclose()
+            except RuntimeError:
+                # The loop that owned this client is already closed; the
+                # connection is gone with it and there is nothing to release.
+                pass
 
     def list_case_evidence(self, case_id: int) -> list:
         """Active evidence choices for the current case."""

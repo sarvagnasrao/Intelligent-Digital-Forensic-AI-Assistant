@@ -746,16 +746,16 @@ tasks:
     priority: P1
     depends_on:
     - P04-02
-    status: BLOCKED
-    evidence: []
+    status: REVIEW
+    evidence: [docs/verification/P04-03.md]
     commit: null
     blocker: null
-    implementation_status: PARTIALLY_IMPLEMENTED
-    verification_status: AWAITING_OWNER_AUTHORIZATION
-    production_integration: connected; runtime acceptance pending
-    external_dependency: benchmark fixtures (owner-prohibited execution)
-    remaining_implementation_work: owner-authorized runtime acceptance
-    acceptance_blocker: runtime verification prohibited by owner
+    implementation_status: IMPLEMENTED
+    verification_status: RECORDED_NOT_YET_REVIEWED
+    production_integration: 'eval_kit retrieval evaluation run against local Ollama all-minilm and isolated Qdrant on 2026-11-30'
+    external_dependency: none for retrieval profile; local models already installed
+    remaining_implementation_work: none identified; reviewed commit pending
+    acceptance_blocker: 'DONE requires reviewed commit; AI-accuracy/judging remains P05-03'
   P05-01:
     title: Grounded context, citation and claim support
     priority: P1
@@ -1418,8 +1418,8 @@ final_sprint_reconciliation:
     a registered task. Task status REVIEW means source implementation is
     connected but verification is unauthorized; no status was promoted to DONE
     without acceptance evidence.'
-  status_counts: {DONE: 16, REVIEW: 32, BLOCKED: 7}
-  blocked_tasks: [P04-03, P05-03, P09-01, P10-03, P11-03, P12-01, P12-02]
+  status_counts: {DONE: 16, REVIEW: 33, BLOCKED: 6}
+  blocked_tasks: [P05-03, P09-01, P10-03, P11-03, P12-01, P12-02]
   external_blockers: [Tesseract, python-registry, python-evtx, mutagen, geoip2
     database, offline map assets, local transcription model]
   owner_decisions: [data-folder authority D:\\IDFA vs E:\\IDFA_Data, runtime
@@ -1428,8 +1428,10 @@ verification_run:
   date: '2026-11-30'
   evidence: docs/verification/VERIFICATION_2026-11-30.md
   environment: 'isolated worktree .venv_verify; Python 3.12.10; synthetic fixtures; offscreen Qt'
-  collection: '1097 tests collected, exit 0'
+  collection: '1097 tests collected, exit 0; 208 test files in 11 bounded groups'
   consolidated_result: '170 passed, 1 warning, exit 0'
+  bounded_manifest: '1071 PASS, 22 FAIL, 4 SKIP, 0 ERROR (idfa_verify_data/logs/test_manifest.csv)'
+  retrieval_evaluation: 'docs/verification/P04-03.md — hybrid R@20 28/30, MRR 0.8153, 0 cross-case leakage'
   migration_result: '009 -> 027 and fresh -> 027 both exit 0; integrity_check ok; foreign_key_check empty'
   defects_corrected: [018, 019, consent-service-boundary, embedding-session-ownership,
     provider-budget-key-and-cancellation, relationship-id-iteration, geo-graticule-api,

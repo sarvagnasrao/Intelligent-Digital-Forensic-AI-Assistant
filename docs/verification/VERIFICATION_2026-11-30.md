@@ -97,9 +97,42 @@ build or CI was performed.
 - P04-03 retrieval benchmark and P05-03 AI accuracy evaluation remain
   verification-gated; mocked/local-only checks are not model-accuracy evidence.
 
+## Bounded full-suite manifest (second pass)
+The 1800-second single run was replaced by 11 bounded file groups.
+- Collected files: 208; collected tests: **1097**.
+- JUnit manifest: `idfa_verify_data/logs/test_manifest.csv`
+- Results: **1071 PASS, 22 FAIL, 4 SKIP** (no ERROR).
+- Group exits: 9, 10, 11 → 0; groups 1–8 → non-zero (failures); group 1 also
+  exited with a Windows process-abort code after writing its JUnit XML.
+- Skips: two symlink-permission cases, one EWF-fixture case, one report symlink case.
+- Failures were diagnosed: 11 were already fixed in later source edits, 9 are
+  stale test fixtures/expectations requiring separately authorized test changes,
+  one is a missing local service fixture, and one is a launcher timeout with
+  absent Qdrant/Ollama. No security assertion was weakened.
+
+## Local retrieval evaluation (P04-03)
+- Real Ollama `all-minilm:latest` + isolated Qdrant on `127.0.0.1:6333`.
+- Default production chunking 1200/200: hybrid R@20 **28/30**, MRR **0.8153**,
+  semantic 25/30, keyword 12/30; FTS syntax errors 0; cross-case leakage 0;
+  median latency keyword 1.79 ms / semantic 623.41 ms / hybrid 622.57 ms.
+- Labelled 6000/200 comparison: hybrid 30/30, MRR 0.8200, semantic 29/30.
+- Corrected a real defect: `SearchService.client` reused an httpx AsyncClient
+  across separate event loops; it is now recreated when the loop changes.
+- Record: `docs/verification/P04-03.md`.
+
+## AI accuracy evaluation (P05-03) — not completed
+`eval_kit/run_eval.py --mode full --llm` was launched against the real worker
+path (`--worker-url http://127.0.0.1:18001`) with the token header wired into the
+verification copy and local `phi3:mini`/`all-minilm`. The run did not finish
+within the available time bound and was terminated (exit -1). No accuracy claim
+is made. P05-03 remains BLOCKED / AWAITING_OWNER_AUTHORIZATION; a resumed run
+must use a longer bounded window and independent claim labelling before scoring.
+
 ## Conclusion
 Source implementation is unchanged in scope; verification found and corrected
 real production defects. Automated regression over all affected areas passes
-(170 tests). Remaining failures are stale test fixtures or absent external
-services, not unresolved production defects identified in this run. Runtime
-acceptance of the complete application is still owner-dependent.
+(170 tests), and the bounded full-suite manifest accounts for all 1097 collected
+tests. Remaining failures are stale test fixtures or absent external services,
+not unresolved production defects identified in this run. Retrieval evaluation
+is recorded; AI accuracy, performance, native GUI and final security review
+remain in progress or owner-dependent.

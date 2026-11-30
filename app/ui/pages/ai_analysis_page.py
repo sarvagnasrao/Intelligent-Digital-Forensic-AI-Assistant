@@ -669,6 +669,53 @@ class StatusStrip(QFrame):
             self.set_status(service, "checking")
 
 
+def _status_needs_ollama(config) -> bool:
+    """Tolerant equivalent of ``runtime.needs_ollama`` for status probes.
+
+    A status check may be handed a minimal config stub that omits optional
+    connection and analysis fields. Every access is guarded so a missing
+    ``case_chat_connection_id`` (or any other optional attribute) cannot raise
+    and leave the status strip stuck while the real decisions stay truthful.
+    """
+    ollama_config = getattr(config, "ollama", None)
+    embedding_config = getattr(config, "embeddings", None)
+    provider = getattr(ollama_config, "provider", "ollama")
+    selection = getattr(ollama_config, "case_chat_connection_id", None)
+    connections = getattr(ollama_config, "chat_connections", None) or []
+
+    if selection is None:
+        local_chat = provider != "openai" or any(
+            getattr(item, "provider", None) == "ollama"
+            and getattr(item, "enabled", False)
+            and any(getattr(model, "enabled", False)
+                    for model in (getattr(item, "models", None) or []))
+            for item in connections
+        )
+    else:
+        model_id = getattr(ollama_config, "case_chat_model", None)
+        local_chat = any(
+            getattr(item, "id", None) == selection
+            and getattr(item, "provider", None) == "ollama"
+            and getattr(item, "enabled", False)
+            and any(getattr(model, "id", None) == model_id
+                    and getattr(model, "enabled", False)
+                    for model in (getattr(item, "models", None) or []))
+            for item in connections
+        )
+
+    analysis = getattr(config, "analysis", None)
+    local_background = bool(
+        analysis is not None
+        and getattr(analysis, "enabled", False)
+        and getattr(analysis, "llm_enabled", False)
+        and not getattr(analysis, "cloud_enabled", True)
+        and provider != "openai"
+    )
+    return local_chat or local_background or (
+        getattr(embedding_config, "provider", "ollama") == "ollama"
+    )
+
+
 class StatusCheckWorker(QObject):
     """Checks the AI services and this case's index off the UI thread."""
 
@@ -757,9 +804,8 @@ class StatusCheckWorker(QObject):
                 }
 
         # --- Ollama + models --------------------------------------------
-        from app.analysis.runtime import needs_ollama
-
-        local_ollama_needed = needs_ollama(config)
+        # Safe access: a status probe may carry a minimal config stub.
+        local_ollama_needed = _status_needs_ollama(config)
         tags = (
             self._get(client, f"{config.ollama.host}/api/tags")
             if local_ollama_needed
@@ -1325,7 +1371,6 @@ class AskWorker(QObject):
                     service.hybrid_search(
                         self.case_id, self.retrieval_question,
                         keyword_limit=100, semantic_limit=100,
-                        allow_keyword_fallback=True,
                     )
                 )
             finally:
@@ -2432,8 +2477,10 @@ class AIAnalysisPage(ResponsivePage):
                   "model or the local model."
             )
         config = get_config()
-        selected = next((connection for connection in config.ollama.chat_connections or []
-                         if connection.id == config.ollama.case_chat_connection_id), None)
+        ollama_config = getattr(config, "ollama", None)
+        selected_connection_id = getattr(ollama_config, "case_chat_connection_id", None)
+        selected = next((connection for connection in (getattr(ollama_config, "chat_connections", None) or [])
+                         if connection.id == selected_connection_id), None)
         if ollama == "error" and (selected is None or selected.provider == "ollama"):
             return (
                 "Ollama is offline. Local AI may be unavailable; "

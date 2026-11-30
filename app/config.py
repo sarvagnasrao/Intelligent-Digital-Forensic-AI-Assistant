@@ -330,6 +330,15 @@ class AnalysisConfig(BaseModel):
     cloud_requests_per_minute: int = 0  # 0 disables proactive pacing
     cloud_max_retries: int = 3
     cloud_max_retry_delay: int = 60
+    # Reuse cached cloud answers for this many hours. Expired rows are purged
+    # before a run so the cache cannot grow without bound.
+    cloud_cache_ttl_hours: int = 24
+    # Per-connection requests-per-minute overrides (connection_id -> rpm).
+    # An absent key falls back to cloud_requests_per_minute.
+    cloud_provider_rpm: dict[str, int] = {}
+    # Ask the configured model to select investigation tools before retrieval.
+    # The agent falls back to its deterministic bounded plan on failure.
+    agent_model_planning: bool = True
     # Optional local GeoIP2 database and offline map asset directory.
     geoip_db_path: str = ""
     offline_map_dir: str = ""

@@ -250,10 +250,55 @@ class InvestigationToolsPage(ResponsivePage):
         self.memory_input = QLineEdit()
         self.memory_input.setPlaceholderText("Correction text...")
         layout.addWidget(self.memory_input)
+        save_btn = QPushButton("Add correction")
+        save_btn.setProperty("secondary", True)
+        save_btn.clicked.connect(self._add_memory_correction)
+        layout.addWidget(save_btn)
         btn = QPushButton("Refresh memory")
         btn.clicked.connect(self._refresh_memory)
         layout.addWidget(btn)
         return w
+
+    def _add_memory_correction(self):
+        """Persist an investigator correction as structured case memory."""
+        text = (self.memory_input.text() or "").strip()
+        if not text or self._case_id is None:
+            QMessageBox.information(self, "Case memory", "Enter correction text first.")
+            return
+        reader = self._reader()
+        if reader is None:
+            return
+        user, session = reader
+        try:
+            from app.auth.service import AuthService
+            from app.ai.models import CaseMemory
+            from app.analysis.case_memory_correlation import correlate_memory, extract_identifiers
+
+            AuthService(session).require_case_access(user, self._case_id, write=True)
+            memory = CaseMemory(
+                case_id=self._case_id,
+                author_id=user.id,
+                memory_type="correction",
+                content=text,
+                extracted_identifiers=",".join(dict.fromkeys(extract_identifiers(text))),
+                status="active",
+            )
+            session.add(memory)
+            session.flush()
+            created = correlate_memory(session, self._case_id, memory.id)
+            session.commit()
+            self.memory_input.clear()
+            QMessageBox.information(
+                self, "Case memory",
+                f"Correction saved. {created} candidate lead(s) correlated with existing evidence.",
+            )
+            self._refresh_memory()
+            self._refresh_leads()
+        except Exception as exc:  # noqa: BLE001 - surface failure in the UI
+            session.rollback()
+            QMessageBox.warning(self, "Case memory", f"Could not save correction: {exc}")
+        finally:
+            session.close()
 
     def _refresh_memory(self):
         if self._case_id is None:

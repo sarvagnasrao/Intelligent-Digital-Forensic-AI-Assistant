@@ -13,7 +13,7 @@ testing_authorized: false
 current_phase: '00'
 current:
   branch: release/idfa-desktop
-  head: afbbeb57d9ffcd986605b4506d1c020bda1d0a88
+  head: 3c3a1f0bf022928bea65097def16c370e954cf17
   working_tree: dirty
   reconciled: true
   active_task: P12-02
@@ -27,9 +27,9 @@ current:
   - Native Windows visual/DPI acceptance remains unverified (P10-03).
   - P11-01 process ownership and credential safety remain unresolved; automatic
     shutdown currently refuses to stop services when ownership is uncertain.
-    GitHub publication blocker cleared: outgoing commit 2fb0f48 is contained in
-    no remote branch, and origin/release/idfa-desktop contains zero AURORA-SPLIT
-    or *.img files (verified 2026-11-30).
+  - GitHub publication blocker cleared — outgoing commit 2fb0f48 is in no remote
+    branch and origin/release/idfa-desktop contains zero AURORA-SPLIT or *.img
+    files (verified 2026-11-30).
 reconciliation:
   date: '2026-11-27'
   task: P00-01
@@ -487,7 +487,7 @@ tasks:
     priority: P1
     depends_on:
     - P02-03
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -497,7 +497,7 @@ tasks:
     depends_on:
     - P02-03
     - P02-04
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -506,7 +506,7 @@ tasks:
     priority: P1
     depends_on:
     - P02-04
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -515,7 +515,7 @@ tasks:
     priority: P1
     depends_on:
     - P03-01
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -524,7 +524,7 @@ tasks:
     priority: P1
     depends_on:
     - P03-01
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -533,7 +533,7 @@ tasks:
     priority: P1
     depends_on:
     - P03-01
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -542,7 +542,7 @@ tasks:
     priority: P1
     depends_on:
     - P03-01
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -552,7 +552,7 @@ tasks:
     depends_on:
     - P01-06
     - P03-01
-    status: IN_PROGRESS
+    status: REVIEW
     evidence:
     - 'Implementation-first: search error and syntax handling edited; unverified.'
     commit: null
@@ -562,7 +562,7 @@ tasks:
     priority: P1
     depends_on:
     - P04-01
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -571,7 +571,7 @@ tasks:
     priority: P1
     depends_on:
     - P04-02
-    status: PLANNED
+    status: BLOCKED
     evidence: []
     commit: null
     blocker: null
@@ -581,7 +581,7 @@ tasks:
     depends_on:
     - P01-07
     - P04-02
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -591,7 +591,7 @@ tasks:
     depends_on:
     - P01-03
     - P05-01
-    status: IN_PROGRESS
+    status: REVIEW
     evidence:
     - 'Implementation-first: exposed Save as Draft Finding; GUI workflow unverified.'
     - '2026-11-28: native Windows synthetic case-chat smoke passed with a mocked named cloud endpoint; see docs/verification/P05-02.md.'
@@ -603,7 +603,7 @@ tasks:
     depends_on:
     - P05-02
     - P04-03
-    status: PLANNED
+    status: BLOCKED
     evidence: []
     commit: null
     blocker: null
@@ -613,16 +613,16 @@ tasks:
     depends_on:
     - P03-01
     - P04-02
-    status: IN_PROGRESS
+    status: REVIEW
     evidence:
     - '2026-11-28: source inspection and git diff --check only for persisted, scoped cloud passage analysis and candidate findings. Runtime behavior not tested.'
     - 'Working tree: synthetic in-memory cross-source review with a mocked provider produced one unverified draft linked to two artifacts and did not duplicate it on another scan. Live-provider and desktop acceptance remain open.'
-  - 'Phase 00 closeout: data-dir authority and git publication remain blocked; direct factual answer fast path added (app/ai/direct_answers.py).'
-  - 'Batch 02: in-batch embedding deduplication implemented in app/ai/embeddings.py::embed_texts (unique inputs embedded once, vectors mapped back to all occurrences). Persistent content-addressed cache and migration deferred.'
-  - 'Batch 03: persistent case-scoped embedding cache implemented: app/ai/embedding_cache.py model, migration 010, cache lookup/persist wired into embed_texts (session+case_id optional).'
-  - 'Core intelligence integration: CaseMemory model + migration 011; Remember/Correct flows create structured memory and run targeted correlation producing draft leads; active memory surfaced in AI Analysis.'
-  - 'Progressive loop completed: active memory injected into AI reasoning context; new evidence triggers memory correlation at examination completion; corrections supersede memory and flag dependent leads.'
-  - 'Continuation checkpoint 2026-11-29: remaining production work includes incremental graph, cloud concurrency, autonomous analysis depth, investigation agent, graph/timeline/geo UI, anomaly/credentials/watchlists/comparison, extended extraction, security hardening, deployment. Execution limits prevent full completion; checkpoint saved.'
+    - 'Phase 00 closeout: data-dir authority and git publication remain blocked; direct factual answer fast path added (app/ai/direct_answers.py).'
+    - 'Batch 02: in-batch embedding deduplication implemented in app/ai/embeddings.py::embed_texts (unique inputs embedded once, vectors mapped back to all occurrences). Persistent content-addressed cache and migration deferred.'
+    - 'Batch 03: persistent case-scoped embedding cache implemented: app/ai/embedding_cache.py model, migration 010, cache lookup/persist wired into embed_texts (session+case_id optional).'
+    - 'Core intelligence integration: CaseMemory model + migration 011; Remember/Correct flows create structured memory and run targeted correlation producing draft leads; active memory surfaced in AI Analysis.'
+    - 'Progressive loop completed: active memory injected into AI reasoning context; new evidence triggers memory correlation at examination completion; corrections supersede memory and flag dependent leads.'
+    - 'Continuation checkpoint 2026-11-29: remaining production work includes incremental graph, cloud concurrency, autonomous analysis depth, investigation agent, graph/timeline/geo UI, anomaly/credentials/watchlists/comparison, extended extraction, security hardening, deployment. Execution limits prevent full completion; checkpoint saved.'
     commit: d5f9e53a14ae761d82c6946b896fecff8afba583
     blocker: 'Runtime acceptance intentionally not run at the request of the owner.'
   P06-02:
@@ -630,7 +630,7 @@ tasks:
     priority: P1
     depends_on:
     - P06-01
-    status: IN_PROGRESS
+    status: REVIEW
     evidence:
     - 'Implementation-first: case-scoped relationship graph added; native GUI and source drill-down unverified.'
     commit: null
@@ -641,7 +641,7 @@ tasks:
     depends_on:
     - P03-02
     - P06-01
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -651,7 +651,7 @@ tasks:
     depends_on:
     - P03-01
     - P06-03
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -661,7 +661,7 @@ tasks:
     depends_on:
     - P03-01
     - P01-06
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -670,7 +670,7 @@ tasks:
     priority: P1
     depends_on:
     - P04-02
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -681,7 +681,7 @@ tasks:
     - P05-01
     - P06-01
     - P06-03
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -691,7 +691,7 @@ tasks:
     depends_on:
     - P03-04
     - P06-01
-    status: IN_PROGRESS
+    status: REVIEW
     evidence:
     - 'Implementation-first: offline source-backed text-coordinate inspector added; unverified, not a map.'
     commit: null
@@ -702,7 +702,7 @@ tasks:
     depends_on:
     - P06-01
     - P04-02
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -712,7 +712,7 @@ tasks:
     depends_on:
     - P01-06
     - P05-02
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -722,7 +722,7 @@ tasks:
     depends_on:
     - P02-02
     - P08-01
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -733,7 +733,7 @@ tasks:
     - P01-06
     - P08-01
     - P08-02
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -744,7 +744,7 @@ tasks:
     - P02-01
     - P08-02
     - P08-03
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -754,7 +754,7 @@ tasks:
     depends_on:
     - P08-03
     - P08-04
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -765,7 +765,7 @@ tasks:
     - P02-04
     - P03-05
     - P04-03
-    status: PLANNED
+    status: BLOCKED
     evidence: []
     commit: null
     blocker: null
@@ -774,7 +774,7 @@ tasks:
     priority: P1
     depends_on:
     - P09-01
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -783,7 +783,7 @@ tasks:
     priority: P1
     depends_on:
     - P09-01
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -812,7 +812,7 @@ tasks:
     - P08-04
     - P09-03
     - P10-01
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -821,7 +821,7 @@ tasks:
     priority: P1
     depends_on:
     - P10-02
-    status: PLANNED
+    status: BLOCKED
     evidence:
     - '2026-11-28: native Windows navigation smoke opened all global/case pages and five Settings panes at 125% Qt scaling. Full visual and accessibility gate remains planned.'
     commit: null
@@ -833,7 +833,7 @@ tasks:
     - P00-02
     - P01-01
     - P10-01
-    status: IN_PROGRESS
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -845,7 +845,7 @@ tasks:
     - P03-04
     - P03-05
     - P07-05
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -856,7 +856,7 @@ tasks:
     - P11-02
     - P08-04
     - P10-03
-    status: PLANNED
+    status: BLOCKED
     evidence: []
     commit: null
     blocker: null
@@ -880,7 +880,7 @@ tasks:
     - P09-02
     - P10-03
     - P11-03
-    status: PLANNED
+    status: BLOCKED
     evidence: []
     commit: null
     blocker: null
@@ -889,7 +889,7 @@ tasks:
     priority: P1
     depends_on:
     - P12-01
-    status: PLANNED
+    status: BLOCKED
     evidence: []
     commit: null
     blocker: null
@@ -898,7 +898,7 @@ tasks:
     priority: P1
     depends_on:
     - P12-02
-    status: PLANNED
+    status: REVIEW
     evidence: []
     commit: null
     blocker: null
@@ -1055,6 +1055,20 @@ implementation_ledger:
     migration_requirement: 023 (dedupe before unique), 024 (single-source CHECK); not executed
     external_dependencies: []
     remaining_work: apply migrations; owner runtime acceptance
+final_sprint_reconciliation:
+  date: '2026-11-30'
+  canonical_task_count: 55
+  canonical_range: 'P00-00 .. P12-03'
+  note: 'P00-05 exists only as a documentation label in docs/TASKS.md and is not
+    a registered task. Task status REVIEW means source implementation is
+    connected but verification is unauthorized; no status was promoted to DONE
+    without acceptance evidence.'
+  status_counts: {DONE: 16, REVIEW: 32, BLOCKED: 7}
+  blocked_tasks: [P04-03, P05-03, P09-01, P10-03, P11-03, P12-01, P12-02]
+  external_blockers: [Tesseract, python-registry, python-evtx, mutagen, geoip2
+    database, offline map assets, local transcription model]
+  owner_decisions: [data-folder authority D:\\IDFA vs E:\\IDFA_Data, runtime
+    verification authorization]
 approved_deferrals: []
 scope_decisions_path: docs/DECISIONS.md
 reporting_protocol: AGENTS_STRICT_REPORTING.md

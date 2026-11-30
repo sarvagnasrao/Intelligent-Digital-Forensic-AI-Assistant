@@ -13,6 +13,32 @@ from app.evidence.models import Evidence
 from app.findings.models import Finding, FindingOrigin, FindingStatus
 
 
+def normalize_identifier(value: str) -> str:
+    """Canonical form for an identifier so aliases correlate consistently."""
+    token = (value or "").strip().casefold()
+    if not token:
+        return ""
+    # Email local parts are case-sensitive in theory but case-insensitive in
+    # every practical forensic corpus; domains always are.
+    if "@" in token and token.count("@") == 1:
+        local, domain = token.split("@", 1)
+        return f"{local}@{domain.strip('.')}"
+    # Hex digests and IPv4 addresses only differ by case/leading whitespace.
+    if re.fullmatch(r"[0-9a-f]{32,64}", token):
+        return token
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", token):
+        return token
+    # Phone-like and device identifiers: drop separators used for readability.
+    if re.fullmatch(r"[+()\d .-]{7,}", token) and any(ch.isdigit() for ch in token):
+        return re.sub(r"[() .-]", "", token)
+    return re.sub(r"\s+", " ", token)
+
+
+def extract_identifiers(text: str) -> list[str]:
+    """Return normalized, de-duplicated identifiers from free text."""
+    return sorted({normalize_identifier(value) for value in _identifiers(text)} - {""})
+
+
 def _identifiers(text: str) -> list[str]:
     found = set()
     for pattern in (
@@ -23,11 +49,11 @@ def _identifiers(text: str) -> list[str]:
         r"\b(?:Inc|Corp|LLC|Ltd|Co)\b",
     ):
         for match in re.finditer(pattern, text):
-            found.add(match.group(0))
+            found.add(normalize_identifier(match.group(0)))
     for token in re.findall(r"\b[A-Za-z0-9_-]{4,}\b", text):
         if any(ch.isdigit() for ch in token):
-            found.add(token)
-    return sorted(found)
+            found.add(normalize_identifier(token))
+    return sorted(value for value in found if value)
 
 
 def correlate_memory(session: Session, case_id: int, memory_id: int) -> int:
@@ -39,9 +65,11 @@ def correlate_memory(session: Session, case_id: int, memory_id: int) -> int:
     if memory is None or memory.case_id != case_id or memory.status != "active":
         return 0
 
-    identifiers = _identifiers(memory.content)
+    identifiers = extract_identifiers(memory.content)
     if memory.extracted_identifiers:
-        identifiers = sorted(set(identifiers + memory.extracted_identifiers.split(",")))
+        identifiers = sorted(set(
+            identifiers + [normalize_identifier(v) for v in memory.extracted_identifiers.split(",")]
+        ) - {""})
 
     if not identifiers:
         return 0
@@ -131,10 +159,28 @@ def reconsider_leads_for_memory(session: Session, case_id: int, memory_id: int) 
     ).all()
     updated = 0
     memory = session.get(CaseMemory, memory_id)
-    corrected_ids = set(_identifiers(memory.content)) if memory is not None else set()
+    corrected_ids = set(extract_identifiers(memory.content)) if memory is not None else set()
     if memory is not None and memory.extracted_identifiers:
-        corrected_ids.update(memory.extracted_identifiers.split(","))
+        corrected_ids.update(
+            normalize_identifier(value) for value in memory.extracted_identifiers.split(",")
+        )
+    corrected_ids.discard("")
     from app.findings.models import FindingArtifactLink, FindingStatus
+
+    def record_reconsideration(outcome: str, reason: str) -> None:
+        from app.analysis.models import LeadReconsideration
+        duplicate = session.scalar(select(LeadReconsideration).where(
+            LeadReconsideration.case_id == case_id,
+            LeadReconsideration.memory_id == memory_id,
+            LeadReconsideration.finding_id == finding_id,
+            LeadReconsideration.outcome == outcome,
+        ))
+        if duplicate is None:
+            session.add(LeadReconsideration(
+                case_id=case_id, memory_id=memory_id, finding_id=finding_id,
+                outcome=outcome, reason=reason,
+            ))
+
     for finding_id in linked_finding_ids:
         finding = session.get(Finding, finding_id)
         if finding is None or finding.case_id != case_id:
@@ -153,12 +199,10 @@ def reconsider_leads_for_memory(session: Session, case_id: int, memory_id: int) 
             if any(identifier in text for identifier in corrected_ids):
                 still_supported = True
                 break
-        from app.analysis.models import LeadReconsideration
         if not still_supported and artifact_ids:
-            session.add(LeadReconsideration(
-                case_id=case_id, memory_id=memory_id, finding_id=finding_id,
-                outcome="unsupported", reason="No supporting artifact matches corrected memory identifiers",
-            ))
+            record_reconsideration(
+                "unsupported", "No supporting artifact matches corrected memory identifiers"
+            )
             # Create a mismatch lead documenting the unsupported association.
             mismatch_key = f"mismatch:{memory_id}:{finding_id}"
             if session.scalar(select(Finding).where(Finding.case_id == case_id, Finding.ai_question == mismatch_key)) is None:
@@ -177,22 +221,19 @@ def reconsider_leads_for_memory(session: Session, case_id: int, memory_id: int) 
                     created_by_id=finding.created_by_id,
                     ai_question=mismatch_key,
                 ))
-            finding.status = FindingStatus.DRAFT
+            # Never overwrite verified or rejected investigator decisions.
+            if finding.status not in (FindingStatus.VERIFIED, FindingStatus.REJECTED):
+                finding.status = FindingStatus.DRAFT
             updated += 1
         elif still_supported:
-            session.add(LeadReconsideration(
-                case_id=case_id, memory_id=memory_id, finding_id=finding_id,
-                outcome="supported", reason="Supporting artifact matches corrected memory identifiers",
-            ))
+            record_reconsideration(
+                "supported", "Supporting artifact matches corrected memory identifiers"
+            )
             updated += 1
         else:
-            session.add(LeadReconsideration(
-                case_id=case_id, memory_id=memory_id, finding_id=finding_id,
-                outcome="preserved", reason="No source artifacts to re-evaluate; decision preserved",
-            ))
-        # Never overwrite verified or rejected investigator decisions.
-        if finding.status not in (FindingStatus.VERIFIED, FindingStatus.REJECTED):
-            finding.status = FindingStatus.DRAFT
+            record_reconsideration(
+                "preserved", "No source artifacts to re-evaluate; decision preserved"
+            )
     # Also handle superseded memories
     superseded = session.scalars(
         select(CaseMemory).where(CaseMemory.superseded_by_id == memory_id)

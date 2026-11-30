@@ -2,13 +2,19 @@
 from __future__ import annotations
 
 import json
-from itertools import combinations
+from itertools import combinations, islice
 
 from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.analysis.models import ContradictionObservation
 from app.artifacts.models import Artifact, Entity, EntityType
+
+# Bounds keep candidate generation incremental and prevent a shared hub value
+# from producing an unbounded cross-product.
+MAX_ARTIFACTS = 1000
+MAX_GROUP_PAIRS = 500
+MAX_CANDIDATES = 2000
 
 
 class ContradictionService:
@@ -17,7 +23,7 @@ class ContradictionService:
 
     def detect(self, case_id: int, affected_artifact_ids: set[int] | None = None) -> int:
         artifacts = list(self.session.execute(
-            select(Artifact).where(Artifact.case_id == case_id)
+            select(Artifact).where(Artifact.case_id == case_id).limit(MAX_ARTIFACTS)
         ).scalars().all())
         if affected_artifact_ids:
             artifacts = [a for a in artifacts if a.id in affected_artifact_ids]
@@ -52,17 +58,20 @@ class ContradictionService:
         value_to_artifacts: dict[str, set[int]] = {}
         for artifact in artifacts:
             for entity in entities_by_artifact.get(artifact.id, []):
-                value_to_artifacts.setdefault(entity.value, set()).add(artifact.id)
+                # Normalized grouping makes Alice/alice comparable without
+                # changing the original value stored on the entity.
+                key = (entity.normalized_value or entity.value or "").casefold()
+                if key:
+                    value_to_artifacts.setdefault(key, set()).add(artifact.id)
 
-        # Candidate generation covers every pair in each shared-value group.
-        # Because detection is scoped to affected artifacts, group size is
-        # bounded by the changed evidence set rather than the whole case.
+        # Bounded, paginated-style candidate generation: only a capped slice of
+        # pairs is processed per run so a hub value cannot flood the detector.
         candidate_pairs: set[tuple[int, int]] = set()
-        for value, ids in value_to_artifacts.items():
-            ids = sorted(ids)
-            for i, left in enumerate(ids):
-                for right in ids[i + 1:]:
-                    candidate_pairs.add((left, right))
+        for ids in value_to_artifacts.values():
+            ordered = sorted(ids)
+            candidate_pairs.update(islice(combinations(ordered, 2), MAX_GROUP_PAIRS))
+            if len(candidate_pairs) >= MAX_CANDIDATES:
+                break
 
         artifact_map = {a.id: a for a in artifacts}
         for left_id, right_id in candidate_pairs:
@@ -74,8 +83,13 @@ class ContradictionService:
             right_entities = entities_by_artifact.get(right.id, [])
             if not left_entities or not right_entities:
                 continue
-            shared_values = {e.value for e in left_entities} & {e.value for e in right_entities}
+            def normalized(entity: Entity) -> str:
+                return (entity.normalized_value or entity.value or "").casefold()
+
+            shared_values = {normalized(e) for e in left_entities} & {normalized(e) for e in right_entities}
+            shared_values.discard("")
             if not shared_values:
+                # No comparable context: different subjects must not be compared.
                 continue
             left_by_type = {}
             for e in left_entities:
@@ -86,11 +100,14 @@ class ContradictionService:
             for entity_type in (EntityType.EMAIL, EntityType.PHONE, EntityType.PERSON, EntityType.HASH):
                 left_vals = set(left_by_type.get(entity_type, []))
                 right_vals = set(right_by_type.get(entity_type, []))
-                if left_vals and right_vals and left_vals != right_vals and left_vals.isdisjoint(right_vals):
-                    subject = next(iter(shared_values))
+                left_norm = {value.casefold() for value in left_vals}
+                right_norm = {value.casefold() for value in right_vals}
+                if left_norm and right_norm and left_norm != right_norm and left_norm.isdisjoint(right_norm):
+                    subject = sorted(shared_values)[0]
                     import hashlib
                     key_payload = json.dumps([
-                        subject, entity_type.value, sorted(left_vals), sorted(right_vals),
+                        subject, entity_type.value, sorted(left_norm), sorted(right_norm),
+                        left.artifact_id or left.source_path, right.artifact_id or right.source_path,
                     ], sort_keys=True, ensure_ascii=False)
                     candidate_key = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()[:32]
                     existing = self.session.scalar(
@@ -119,3 +136,19 @@ class ContradictionService:
                     written += 1
         self.session.flush()
         return written
+
+    def review_observation(self, observation_id: int, status: str) -> bool:
+        """Record an investigator decision without deleting the observation.
+
+        Only the four known states are accepted; any other value is rejected so
+        a typo cannot silently discard a lead. Transaction ownership stays with
+        the caller.
+        """
+        if status not in {"pending", "confirmed", "rejected", "superseded"}:
+            raise ValueError(f"Invalid contradiction review status: {status}")
+        observation = self.session.get(ContradictionObservation, observation_id)
+        if observation is None:
+            return False
+        observation.review_status = status
+        self.session.flush()
+        return True

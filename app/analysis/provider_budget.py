@@ -167,9 +167,21 @@ async def provider_slot(provider_key: str, *, max_wait: float = 30.0):
             await asyncio.sleep(0.25)
         # Start lease renewal background task.
         async def _renew():
+            # A single transient SQLite failure must not permanently stop lease
+            # renewal. Retry a bounded number of times and keep blocking calls
+            # off the event loop.
+            failures = 0
             while True:
-                await asyncio.sleep(_RESERVATION_TTL_SECONDS // 2)
-                if not renew_slot(owner):
+                await asyncio.sleep(max(1, _RESERVATION_TTL_SECONDS // 3))
+                try:
+                    renewed = await asyncio.to_thread(renew_slot, owner)
+                except Exception:  # noqa: BLE001 - renewal must never crash the run
+                    renewed = False
+                if renewed:
+                    failures = 0
+                    continue
+                failures += 1
+                if failures >= 3:
                     break
         renew_task = asyncio.ensure_future(_renew())
         yield owner

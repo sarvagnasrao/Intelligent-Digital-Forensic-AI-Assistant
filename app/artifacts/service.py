@@ -134,16 +134,51 @@ def purge_artifact_rows(session: Session, artifacts: Sequence[Artifact]) -> int:
         if len(filtered) != len(citations):
             finding.ai_citations_json = json.dumps(filtered)
 
-    relationships = session.execute(
-        select(EntityRelationship).where(EntityRelationship.case_id.in_(case_ids))
+    # Authoritative support lookup: use the normalized support table instead
+    # of parsing legacy JSON blobs. Only pending edges are removed; a reviewed
+    # relationship is preserved with its decision and original provenance.
+    from app.analysis.models import RelationshipStatus, RelationshipSupport
+
+    support_rows = session.execute(
+        select(RelationshipSupport).where(
+            RelationshipSupport.artifact_id.in_(list(artifact_id_set)[:400])
+        )
     ).scalars().all()
+    support_rel_ids = {row.relationship_id for row in support_rows}
+    relationships = []
+    if support_rel_ids:
+        relationships = list(session.execute(
+            select(EntityRelationship).where(
+                EntityRelationship.case_id.in_(case_ids),
+                EntityRelationship.id.in_(list(support_rel_ids)[:400]),
+            )
+        ).scalars().all())
     for relationship in relationships:
-        try:
-            linked = {int(value) for value in json.loads(relationship.artifact_ids_json or "[]")}
-        except (TypeError, ValueError):
-            linked = set()
-        if linked.intersection(artifact_id_set):
-            session.delete(relationship)
+        if relationship.status != RelationshipStatus.PENDING:
+            try:
+                details = json.loads(relationship.details_json or "{}")
+            except (TypeError, ValueError):
+                details = {}
+            if not isinstance(details, dict):
+                details = {}
+            details["unsupported_after_artifact_deletion"] = True
+            relationship.details_json = json.dumps(details)
+            continue
+        session.delete(relationship)
+    session.execute(
+        delete(RelationshipSupport).where(
+            RelationshipSupport.artifact_id.in_(list(artifact_id_set)[:400])
+        )
+    )
+    deleted_relationship_ids = [
+        rel.id for rel in relationships if rel.status == RelationshipStatus.PENDING
+    ]
+    if deleted_relationship_ids:
+        session.execute(
+            delete(RelationshipSupport).where(
+                RelationshipSupport.relationship_id.in_(deleted_relationship_ids)
+            )
+        )
 
     for start in range(0, len(artifact_ids), 400):
         batch = artifact_ids[start:start + 400]

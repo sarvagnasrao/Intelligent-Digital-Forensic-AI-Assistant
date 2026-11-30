@@ -219,8 +219,24 @@ class AnalysisService:
             completed_at=_now(),
         ))
 
+    def _purge_expired_cloud_cache(self) -> int:
+        """Delete cloud answers older than the configured retention window."""
+        from datetime import timedelta
+
+        from app.analysis.models import CloudAnalysisCache
+
+        ttl_hours = int(getattr(self.config.analysis, "cloud_cache_ttl_hours", 24) or 24)
+        if ttl_hours <= 0:
+            return 0
+        cutoff = _now() - timedelta(hours=ttl_hours)
+        result = self.session.execute(
+            delete(CloudAnalysisCache).where(CloudAnalysisCache.created_at < cutoff)
+        )
+        return int(result.rowcount or 0)
+
     def prepare_cloud_queue(self, case_id: int) -> None:
         """Resume interrupted jobs and backfill one bounded batch of exams."""
+        self._purge_expired_cloud_cache()
         selection = cloud_queue.authorized_selection(self.session, case_id)
         if selection is None:
             return
@@ -910,15 +926,18 @@ class AnalysisService:
         """Hide links supported by evidence removed from the active case."""
         from sqlalchemy import case, exists
 
+        from app.analysis.models import RelationshipSupport
         from app.evidence.models import Evidence
 
-        ids = func.json_each(case(
-            (func.json_valid(EntityRelationship.evidence_ids_json) == 1,
-             EntityRelationship.evidence_ids_json),
-            else_="[]",
-        )).table_valued("value")
         removed = select(Evidence.id).where(
             Evidence.case_id == case_id, Evidence.removed_at.is_not(None)
+        )
+        # Authoritative support lookup: normalized rows, not a JSON blob scan.
+        removed_support = exists(
+            select(1).where(
+                RelationshipSupport.relationship_id == EntityRelationship.id,
+                RelationshipSupport.evidence_id.in_(removed),
+            )
         )
         details = case(
             (func.json_valid(EntityRelationship.details_json) == 1,
@@ -926,8 +945,9 @@ class AnalysisService:
             else_="{}",
         )
         return (
-            ~exists(select(1).select_from(ids).where(ids.c.value.in_(removed)).correlate(EntityRelationship))
+            ~removed_support
             & (func.coalesce(func.json_extract(details, "$.unsupported_after_rebuild"), 0) != 1)
+            & (func.coalesce(func.json_extract(details, "$.unsupported_after_artifact_deletion"), 0) != 1)
         )
 
     def list_entities(

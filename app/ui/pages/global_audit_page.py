@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QSplitter,
     QTableView,
@@ -135,6 +136,28 @@ class GlobalAuditPage(ResponsivePage):
         self.audit_service = service
         self.refresh()
 
+    def _verify_chain(self):
+        if not self.audit_service:
+            QMessageBox.information(self, "Verify hash chain", "Audit service is unavailable.")
+            return
+        try:
+            result = self.audit_service.verify_chain()
+        except Exception as exc:  # noqa: BLE001 - never report an unverified pass
+            QMessageBox.warning(self, "Verify hash chain", f"Verification failed: {exc}")
+            return
+        if result.get("intact"):
+            QMessageBox.information(
+                self, "Verify hash chain",
+                f"{result.get('event_count', 0):,} global event(s) verified; no broken link detected. "
+                "Best-effort tamper evidence only.",
+            )
+        else:
+            QMessageBox.warning(
+                self, "Verify hash chain",
+                f"Chain integrity check failed at event id {result.get('first_failure_id')}. "
+                f"{result.get('event_count', 0):,} event(s) inspected.",
+            )
+
     def refresh(self):
         if not self.audit_service:
             return
@@ -253,11 +276,16 @@ class GlobalAuditPage(ResponsivePage):
         self.reset_filters_btn.setToolTip("Clear all filters")
         self.reset_filters_btn.clicked.connect(self._reset_filters)
 
+        self.verify_chain_btn = QPushButton("Verify hash chain")
+        self.verify_chain_btn.setProperty("secondary", True)
+        self.verify_chain_btn.setToolTip("Verify the global audit hash chain; no records are modified.")
+        self.verify_chain_btn.clicked.connect(self._verify_chain)
+
         self._filter_widgets = [
             self._type_label, self.type_filter,
             self._result_label, self.result_filter,
             self._date_label, self.date_preset,
-            self.user_filter, self.reset_filters_btn,
+            self.user_filter, self.reset_filters_btn, self.verify_chain_btn,
         ]
         self._update_filter_layout()
 

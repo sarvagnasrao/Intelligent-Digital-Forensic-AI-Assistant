@@ -187,9 +187,10 @@ class CaseBundleService:
 
     def verify_bundle(self, path: Path) -> bool:
         path = Path(path)
-        payload = path.read_bytes()
-        if len(payload) > MAX_BUNDLE_BYTES:
+        # Reject oversized input before reading it into memory.
+        if path.stat().st_size > MAX_BUNDLE_BYTES:
             return False
+        payload = path.read_bytes()
         sidecar = path.with_suffix(path.suffix + ".sha256")
         if not sidecar.exists():
             return False
@@ -224,12 +225,16 @@ class CaseBundleService:
                     raise ValueError(f"Duplicate source IDs in {collection}")
 
         case_data = data.get("case") or {}
-        # Duplicate case detection
+        # Duplicate case detection. Imports are named "<title> (imported)", so
+        # checking only the source title allowed the same bundle to be imported
+        # repeatedly. Check both the source title and the generated import title.
+        source_title = str(case_data.get("title") or "Imported case")
+        candidate_titles = {source_title, f"{source_title} (imported)"}
         existing = self.session.execute(
-            select(Case).where(Case.title == case_data.get("title"))
+            select(Case).where(Case.title.in_(candidate_titles))
         ).scalar_one_or_none()
         if existing is not None:
-            raise ValueError("A case with this title already exists; import aborted")
+            raise ValueError("A case from this bundle already exists; import aborted")
 
         from app.evidence.models import EvidenceType, EvidenceStatus
 

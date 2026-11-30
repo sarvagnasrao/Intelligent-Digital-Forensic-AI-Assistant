@@ -312,3 +312,4 @@ FRs affected / next task:
 | 1.0 | 2026-11-27 | Consolidated original FRs, audit and backlog into permanent phases; added explicit dependencies, restore safety, scope decisions and verification ledger. |
 | 1.1 | 2026-11-27 | Narrowed P11/P12 delivery acceptance to a prepared Windows demo laptop per decision D-2026-11-27-005; all FRs and mandatory extensions retained. |
 | 1.2 | 2026-11-27 | Owner-approved college-project scope revision D-2026-11-27-008: no installer/distributable/enterprise/production packaging; full 22 FRs, mandatory extensions and complete GUI demonstration retained; P11/P12 criteria rewritten without changing task IDs. |
+| 1.3 | 2026-11-30 | Source reconciliation only: 55 canonical task IDs confirmed (no renumbering); implementation statuses recorded separately from verification in PROJECT_STATE.yaml. No task ID or acceptance criterion changed. |

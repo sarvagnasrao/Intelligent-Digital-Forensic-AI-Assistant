@@ -20,27 +20,37 @@ def cloud_concurrency_limit() -> int:
     return max(1, min(value, 8))
 
 
-async def pace_request() -> None:
-    """Proactive provider-aware pacing based on configured requests/minute."""
-    import asyncio
+_PACE_STATE: dict[str, float] = {}
+_PACE_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+async def pace_request(provider_key: str = "default") -> None:
+    """Proactive pacing scoped to one configured provider connection.
+
+    A single global timestamp paced all providers together; per-connection
+    state lets independent providers use their own budget while still enforcing
+    a strict interval inside each provider. The per-key lock makes the
+    read-wait-update sequence atomic.
+    """
     import time
-    global _last_request_at
+
     config = get_config()
     try:
         rpm = int(getattr(config.analysis, "cloud_requests_per_minute", 0) or 0)
+        overrides = getattr(config.analysis, "cloud_provider_rpm", {}) or {}
+        rpm = int(overrides.get(provider_key) or rpm)
     except (TypeError, ValueError):
         rpm = 0
     if rpm <= 0:
         return
     minimum_interval = 60.0 / rpm
-    now = time.monotonic()
-    elapsed = now - _last_request_at
-    if elapsed < minimum_interval:
-        await asyncio.sleep(minimum_interval - elapsed)
-    _last_request_at = time.monotonic()
-
-
-_last_request_at = 0.0
+    lock = _PACE_LOCKS.setdefault(provider_key, asyncio.Lock())
+    async with lock:
+        last = _PACE_STATE.get(provider_key, 0.0)
+        elapsed = time.monotonic() - last
+        if elapsed < minimum_interval:
+            await asyncio.sleep(minimum_interval - elapsed)
+        _PACE_STATE[provider_key] = time.monotonic()
 
 
 def get_semaphore() -> asyncio.Semaphore:
@@ -74,7 +84,9 @@ def backoff_delay(attempt: int, retry_after: int | None = None) -> int:
     cap = max(5, min(cap, 300))
     max_attempts = max(1, min(max_attempts, 10))
     if retry_after is not None:
-        return max(2, min(int(retry_after), cap))
+        # A provider-requested delay is honored in full; retrying early would
+        # exceed the provider's stated budget.
+        return max(2, int(retry_after))
     base = min(cap, 2 ** max(0, min(attempt, max_attempts)))
     jitter = random.randint(0, min(base // 2, 5))
     return max(2, min(base + jitter, cap))

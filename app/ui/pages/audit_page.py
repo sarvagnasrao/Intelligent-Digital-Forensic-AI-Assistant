@@ -317,6 +317,13 @@ class AuditPage(ResponsivePage):
         self.record_custody_btn.setVisible(False)
         self.record_custody_btn.clicked.connect(self._record_custody_event)
         action_row.addWidget(self.record_custody_btn)
+        self.verify_chain_btn = QPushButton("Verify hash chain")
+        self.verify_chain_btn.setToolTip(
+            "Recompute the audit hash chain for this case and report the first broken link."
+        )
+        self.verify_chain_btn.setProperty("secondary", True)
+        self.verify_chain_btn.clicked.connect(self._verify_chain)
+        action_row.addWidget(self.verify_chain_btn)
         action_row.addStretch(1)
         self.export_btn = QPushButton("Export…")
         self.export_btn.setToolTip("Export the displayed records in the current tab, after filtering.")
@@ -431,6 +438,29 @@ class AuditPage(ResponsivePage):
 
     def on_page_shown(self):
         self.refresh()
+
+    def _verify_chain(self):
+        """Verify audit chain integrity for the current case."""
+        if not self.audit_service or not self.case_context or not self.case_context.case_id:
+            QMessageBox.information(self, "Verify hash chain", "Open a case before verifying its audit chain.")
+            return
+        try:
+            result = self.audit_service.verify_chain(self.case_context.case_id)
+        except Exception as exc:  # noqa: BLE001 - surface failure, never show a false pass
+            QMessageBox.warning(self, "Verify hash chain", f"Verification failed: {exc}")
+            return
+        if result.get("intact"):
+            QMessageBox.information(
+                self, "Verify hash chain",
+                f"{result.get('event_count', 0):,} event(s) verified; no broken link detected. "
+                "This is best-effort tamper evidence, not a legal guarantee.",
+            )
+        else:
+            QMessageBox.warning(
+                self, "Verify hash chain",
+                f"Chain integrity check failed at event id {result.get('first_failure_id')}. "
+                f"{result.get('event_count', 0):,} event(s) inspected.",
+            )
 
     def refresh(self):
         if not self.audit_service or not self.case_context or not self.case_context.case_id:

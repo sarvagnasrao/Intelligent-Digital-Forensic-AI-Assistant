@@ -198,6 +198,21 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
         chunk = miss_texts[start:start + size]
         try:
             if provider == "openai":
+                # Cloud embeddings transmit artifact text off the machine, so
+                # they must pass the same explicit case-consent gate as cloud
+                # chat and evidence analysis. Fail closed on any missing data.
+                if session is None or case_id is None:
+                    raise EmbeddingError(
+                        "Cloud embeddings require an authorized case session; "
+                        "configure local embeddings or supply case context."
+                    )
+                from app.auth.models import Case
+
+                case = session.get(Case, case_id)
+                if case is None or case.cloud_ai_consent_at is None:
+                    raise EmbeddingError(
+                        "Cloud embeddings require explicit cloud consent for this case."
+                    )
                 key = cloud_api_key(config)
                 if not key.strip():
                     raise EmbeddingError(

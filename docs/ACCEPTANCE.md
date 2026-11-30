@@ -30,6 +30,16 @@ testing. `testing_authorized` is `false` in `PROJECT_STATE.yaml`.
 21. Secure, case-isolated evidence management.
 22. Reliable Windows desktop deployment.
 
+## Final-sprint acceptance position (2026-11-30)
+
+Source inspection shows connected implementations for the 22 FRs and the
+mandatory extensions except where an external dependency or owner decision is
+required (see `PROJECT_STATE.yaml`). This is **implementation evidence only**.
+No acceptance criterion is promoted to verified: task statuses are 16 DONE
+(historical evidence), 32 REVIEW (source-implemented, verification
+unauthorized) and 7 BLOCKED (benchmarks, native visual acceptance, clean-install
+acceptance and GUI demonstration). `testing_authorized` remains `false`.
+
 ## Deferred validation activities
 
 - Full pytest suite (last recorded: 1089 passed, 3 skipped at f7252e8).

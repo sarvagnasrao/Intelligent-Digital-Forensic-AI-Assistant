@@ -1,6 +1,8 @@
 """Unify analytical observations into reviewable investigative leads."""
 from __future__ import annotations
 
+import hashlib
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -30,7 +32,9 @@ class LeadService:
         for obs in self.session.execute(
             select(AnomalyObservation).where(AnomalyObservation.case_id == case_id)
         ).scalars().all():
-            source_key = f"anomaly:{obs.id}"
+            # Content-based identity: observations are recreated each scan, so
+            # their primary key cannot be used as a stable lead identity.
+            source_key = f"anomaly:{obs.rule}:{obs.artifact_id}:{obs.source_ref}"
             existing = self.session.scalar(
                 select(Finding).where(Finding.case_id == case_id, Finding.ai_question == source_key)
             )
@@ -59,7 +63,10 @@ class LeadService:
         for obs in self.session.execute(
             select(ContradictionObservation).where(ContradictionObservation.case_id == case_id)
         ).scalars().all():
-            source_key = f"contradiction:{obs.id}"
+            source_key = (
+                f"contradiction:{getattr(obs, 'candidate_key', None) or ''}:"
+                f"{obs.left_ref}:{obs.right_ref}"
+            )
             existing = self.session.scalar(
                 select(Finding).where(Finding.case_id == case_id, Finding.ai_question == source_key)
             )
@@ -87,7 +94,8 @@ class LeadService:
         for match in self.session.execute(
             select(WatchlistMatch).where(WatchlistMatch.case_id == case_id)
         ).scalars().all():
-            source_key = f"watchlist:{match.watchlist_id}:{match.artifact_id}"
+            excerpt_hash = hashlib.sha256((match.excerpt or "").encode("utf-8")).hexdigest()[:12]
+            source_key = f"watchlist:{match.watchlist_id}:{match.artifact_id}:{excerpt_hash}"
             existing = self.session.scalar(
                 select(Finding).where(Finding.case_id == case_id, Finding.ai_question == source_key)
             )
@@ -115,7 +123,10 @@ class LeadService:
         for indicator in self.session.execute(
             select(CredentialIndicator).where(CredentialIndicator.case_id == case_id)
         ).scalars().all():
-            source_key = f"credential:{indicator.id}"
+            source_key = (
+                f"credential:{indicator.indicator_type}:{indicator.artifact_id}:"
+                f"{indicator.masked_value}"
+            )
             existing = self.session.scalar(
                 select(Finding).where(Finding.case_id == case_id, Finding.ai_question == source_key)
             )

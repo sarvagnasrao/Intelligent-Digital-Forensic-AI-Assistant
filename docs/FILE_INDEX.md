@@ -2,6 +2,29 @@
 
 Reconciled 2026-11-27 for `improvement/gui-polish` @ `9ff5fb9f5123fa77fce7980684097f90c2db75ae`. Update only the entries changed by a task; this is a navigation aid, not a second roadmap.
 
+## Final-sprint source map (2026-11-30)
+
+| Module | Role |
+|---|---|
+| `app/ai/investigation_agent.py` | Read-only tool registry, model planner, bounded fallback plan |
+| `app/ui/pages/ai_analysis_page.py` | Agent invocation and context-note aggregation |
+| `worker/main.py` | Generation endpoint, citation and claim-support warnings |
+| `app/analysis/relationships.py` | Incremental graph and normalized support reconciliation |
+| `app/analysis/contradiction_service.py` | Bounded, non-destructive contradiction candidates |
+| `app/analysis/case_memory_correlation.py` | Alias normalization, correlation, reconsideration |
+| `app/analysis/lead_service.py` | Content-based lead identity and FindingService review |
+| `app/analysis/cloud_queue.py` | Concurrent cloud dispatch, cancellation, cache writes |
+| `app/analysis/cloud_scheduler.py` | Per-provider pacing and capped backoff |
+| `app/analysis/provider_budget.py` | Cross-process reservations and lease renewal |
+| `app/ai/embeddings.py` | Consent-gated cloud embeddings and persistent cache |
+| `app/analysis/geo.py` | EXIF/IP/text coordinate helpers |
+| `app/ui/pages/entities_timeline_page.py` | Geo Map, graph, timeline tabs |
+| `app/ui/pages/investigation_tools_page.py` | Memory, leads, watchlists, bundles |
+| `app/cases/bundle_service.py` | Versioned case bundle export/import |
+| `app/ui/pages/audit_page.py`, `global_audit_page.py` | Hash-chain verification controls |
+| `app/ui/pages/reports_page.py` | Report hash verification control |
+| `migrations/versions/019..024` | Outstanding revisions (not executed) |
+
 ## Runtime entry points
 
 | Path | Role | Key interfaces | Tests |

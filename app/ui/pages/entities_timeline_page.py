@@ -327,7 +327,8 @@ class EntitiesTimelinePage(ResponsivePage):
         self.tabs.addTab(self._build_entities_tab(), "Entities")
         self.tabs.addTab(self._build_timeline_tab(), "Timeline")
         self.tabs.addTab(self._build_queue_tab(), "Analysis Queue")
-        self.tabs.addTab(self._build_geo_tab(), "Coordinates")
+        self.geo_tab = self._build_geo_tab()
+        self.tabs.addTab(self.geo_tab, "Coordinates")
         self.cloud_panel = CloudEvidencePanel(lambda: _current_user(self))
         self.tabs.addTab(self.cloud_panel, "Cloud Evidence")
         self.tabs.currentChanged.connect(self._refresh_cloud_panel)
@@ -715,7 +716,7 @@ class EntitiesTimelinePage(ResponsivePage):
         ))
         self.geo_table = QTableView()
         self.geo_model = QStandardItemModel()
-        self.geo_model.setHorizontalHeaderLabels(["Latitude", "Longitude", "Artifact", "Evidence"])
+        self.geo_model.setHorizontalHeaderLabels(["Latitude", "Longitude", "Kind", "Artifact", "Evidence"])
         self.geo_table.setModel(self.geo_model)
         self.geo_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.geo_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -833,6 +834,7 @@ class EntitiesTimelinePage(ResponsivePage):
         from app.evidence.models import Evidence
 
         self._geo_rows = []
+        self._geo_points = []
         self.geo_model.removeRows(0, self.geo_model.rowCount())
         self.geo_source.clear()
         try:
@@ -856,34 +858,63 @@ class EntitiesTimelinePage(ResponsivePage):
             return
         truncated_artifacts = len(rows) > GEO_ARTIFACT_LIMIT
         capped = False
-        geo_points = []
+        counts = {"exact": 0, "text": 0, "ip_approx": 0}
         from app.analysis.geo import extract_exif_gps, extract_public_ips, lookup_ip_geo
         from app.config import get_config
         geoip_db = getattr(get_config().analysis, "geoip_db_path", "")
+
+        def add_geo_row(lat, lon, kind, artifact_id, name, path, evidence_id,
+                        start, end, quote, label) -> bool:
+            if len(self._geo_rows) >= GEO_RESULT_LIMIT:
+                return False
+            self._geo_rows.append(
+                (artifact_id, name, path, evidence_id, start, end, quote, kind, lat, lon)
+            )
+            self._geo_points.append((lat, lon, kind, label))
+            self.geo_model.appendRow([
+                QStandardItem(str(lat)), QStandardItem(str(lon)), QStandardItem(kind),
+                QStandardItem(f"{name} ({artifact_id})"), QStandardItem(str(evidence_id)),
+            ])
+            counts[kind] = counts.get(kind, 0) + 1
+            return True
+
         for artifact_id, name, path, evidence_id, text in rows[:GEO_ARTIFACT_LIMIT]:
-            # Recorded EXIF GPS (exact as recorded by the camera).
-            for lat, lon in extract_exif_gps(text or ""):
-                geo_points.append((lat, lon, "exact", f"{name} ({artifact_id}) - EXIF GPS"))
-            # Approximate IP geolocation via local GeoIP DB only.
+            # EXIF GPS is recorded exactly by the device; geo.py returns a
+            # (lat, lon, kind) triple for every point.
+            for lat, lon, kind in extract_exif_gps(text or ""):
+                if not add_geo_row(
+                    lat, lon, kind, artifact_id, name, path, evidence_id, 0, 0, "",
+                    f"{name} ({artifact_id}) - EXIF GPS ({kind})",
+                ):
+                    capped = True
+                    break
+            if capped:
+                break
+            # Approximate IP geolocation via the configured local GeoIP DB only.
             for ip in extract_public_ips(text or ""):
                 found = lookup_ip_geo(ip, geoip_db or None)
-                if found is not None:
-                    lat, lon, label = found
-                    geo_points.append((lat, lon, "ip_approx", f"{name} ({artifact_id}) - {ip} ({label})"))
+                if found is None:
+                    continue
+                lat, lon, label = found
+                if not add_geo_row(
+                    lat, lon, "ip_approx", artifact_id, name, path, evidence_id, 0, 0, "",
+                    f"{name} ({artifact_id}) - {ip} ({label})",
+                ):
+                    capped = True
+                    break
+            if capped:
+                break
             for lat, lon, start, end, quote in extract_coordinates(
                 text or "", GEO_RESULT_LIMIT + 1
             ):
                 if len(text or "") == GEO_TEXT_LIMIT and end == GEO_TEXT_LIMIT:
                     continue  # The coordinate may continue beyond the bounded text.
-                if len(self._geo_rows) >= GEO_RESULT_LIMIT:
+                if not add_geo_row(
+                    lat, lon, "text", artifact_id, name, path, evidence_id,
+                    start, end, quote, f"{name} ({artifact_id})",
+                ):
                     capped = True
                     break
-                self._geo_rows.append((artifact_id, name, path, evidence_id, start, end, quote))
-                geo_points.append((lat, lon, "text", f"{name} ({artifact_id})"))
-                self.geo_model.appendRow([
-                    QStandardItem(str(lat)), QStandardItem(str(lon)),
-                    QStandardItem(f"{name} ({artifact_id})"), QStandardItem(str(evidence_id)),
-                ])
             if capped:
                 break
         # Try to load a configured local basemap; fall back to graticule.
@@ -897,13 +928,14 @@ class EntitiesTimelinePage(ResponsivePage):
                     pass
         except Exception:
             pass
-        self.geo_map.set_points(geo_points)
+        self.geo_map.set_points(self._geo_points)
         self.geo_summary.setText(
-            f"{len(self._geo_rows):,} coordinate mentions found. "
+            f"{counts['exact']:,} exact GPS, {counts['text']:,} text-reported coordinate "
+            f"and {counts['ip_approx']:,} approximate IP region point(s) found. "
             f"Scanned at most {GEO_ARTIFACT_LIMIT:,} artifacts and the first "
             f"{GEO_TEXT_LIMIT:,} extracted characters per artifact."
             + (" More artifacts exist beyond the scan limit." if truncated_artifacts else "")
-            + (" Result limit reached; additional mentions were not shown." if capped else "")
+            + (" Result limit reached; additional points were not shown." if capped else "")
         )
 
     def _on_geo_selected(self, *_args) -> None:
@@ -911,12 +943,19 @@ class EntitiesTimelinePage(ResponsivePage):
         if not indexes or not 0 <= indexes[0].row() < len(self._geo_rows):
             self.geo_source.clear()
             return
-        artifact_id, name, path, evidence_id, start, end, quote = self._geo_rows[indexes[0].row()]
+        artifact_id, name, path, evidence_id, start, end, quote, kind, lat, lon = self._geo_rows[indexes[0].row()]
+        offset_note = (
+            f"Extracted-text character offsets: {start}–{end} (zero-based, end exclusive)\n"
+            if kind == "text" else "Source: structured EXIF/IP record (no text offsets)\n"
+        )
         self.geo_source.setPlainText(
             f"Artifact: {name} ({artifact_id})\nEvidence: {evidence_id}\n"
+            f"Point kind: {kind} ({'exact' if kind == 'exact' else 'approximate/inferred'})\n"
+            f"Coordinates: {lat}, {lon}\n"
             f"Source path: {path or 'not recorded'}\n"
-            f"Extracted-text character offsets: {start}–{end} (zero-based, end exclusive)\n"
-            f"Source text: {quote}\nVerify against the original artifact."
+            + offset_note
+            + f"Source text: {quote or 'not applicable'}\n"
+            "Verify against the original artifact. Geographic points are leads, not proof of location."
         )
 
     def refresh(self) -> None:
@@ -926,6 +965,8 @@ class EntitiesTimelinePage(ResponsivePage):
         self._refresh_entities()
         self._refresh_relationships()
         self._refresh_timeline()
+        if getattr(self, "geo_tab", None) is not None and self.tabs.currentWidget() is self.geo_tab:
+            self._refresh_geo()
         self._refresh_cloud_panel()
 
     def on_page_shown(self) -> None:

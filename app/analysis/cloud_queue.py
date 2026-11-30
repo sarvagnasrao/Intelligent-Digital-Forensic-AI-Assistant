@@ -573,27 +573,59 @@ class CloudAnalysisRun:
     async def _submit_concurrent(self, items: list[tuple[Artifact, CloudAnalysisPassage, str, str]]) -> dict[str, str | CloudAnalysisError]:
         """Dispatch provider HTTP requests concurrently under a bounded scheduler.
 
-        No SQLAlchemy session is touched here. Results are keyed by passage_id and
-        persisted later by ``_persist_result`` on the run's single session.
+        No SQLAlchemy session is touched here; case_id and selection are read as
+        plain values so no shared session-bound attribute is accessed from a
+        concurrent coroutine. Results are keyed by passage_id and persisted
+        later by ``_persist_result`` on the run's single session.
         """
         import asyncio
         from app.analysis.cloud_scheduler import pace_request
         from app.analysis.provider_budget import provider_slot
         provider_key = f"cloud:{self.selection.get('connection_id', 'default')}"
+        case_id = self.job.case_id
+        selection = self.selection
 
         async def one(text: str, passage_id: str):
             async with provider_slot(provider_key):
-                await pace_request()
+                await pace_request(provider_key)
                 try:
                     return passage_id, await submit_passage(
-                        get_config(), case_id=self.job.case_id, selection=self.selection,
+                        get_config(), case_id=case_id, selection=selection,
                         passage_id=passage_id, text=text,
                     )
                 except CloudAnalysisError as exc:
                     return passage_id, exc
 
-        outcomes = await asyncio.gather(*(one(text, pid) for _, _, text, pid in items))
-        return dict(outcomes)
+        tasks = [asyncio.create_task(one(text, pid)) for _, _, text, pid in items]
+
+        async def cancel_when_interrupted() -> None:
+            # Cancellation must stop in-flight HTTP requests, not just prevent
+            # new ones. Cancelling a task releases its provider slot in finally.
+            while any(not task.done() for task in tasks):
+                if self.interrupted():
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    return
+                await asyncio.sleep(0.25)
+
+        watcher = asyncio.create_task(cancel_when_interrupted())
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            watcher.cancel()
+
+        outcomes: dict[str, str | CloudAnalysisError] = {}
+        for (_, _, _, passage_id), result in zip(items, results):
+            if isinstance(result, BaseException):
+                if isinstance(result, asyncio.CancelledError):
+                    continue
+                outcomes[passage_id] = CloudAnalysisError(
+                    f"Cloud passage failed before completion: {type(result).__name__}"
+                )
+            else:
+                outcomes[passage_id] = result
+        return outcomes
 
     def _cache_lookup(self, text: str, passage_id: str):
         """Return a compatible cached result for this passage, or None."""
@@ -701,22 +733,27 @@ class CloudAnalysisRun:
             with self.session.begin_nested():
                 store_cloud_result(self.session, user, self.job, artifact, passage_id, start, result)
                 self.session.flush()
-            # Persist successful result to cache.
+            # Persist successful result to cache. A duplicate key is benign;
+            # any other database failure propagates so the caller can roll the
+            # transaction back instead of continuing with a poisoned session.
+            from sqlalchemy.exc import IntegrityError
+
+            from app.analysis.models import CloudAnalysisCache
             try:
-                from app.analysis.models import CloudAnalysisCache
-                self.session.add(CloudAnalysisCache(
-                    case_id=self.job.case_id,
-                    input_hash=input_hash,
-                    provider=provider_name,
-                    endpoint=endpoint,
-                    model=model,
-                    prompt_version=PROMPT_VERSION,
-                    schema_version=SCHEMA_VERSION,
-                    context_version=CONTEXT_VERSION,
-                    result_json=json.dumps(result),
-                ))
-                self.session.flush()
-            except Exception:
+                with self.session.begin_nested():
+                    self.session.add(CloudAnalysisCache(
+                        case_id=self.job.case_id,
+                        input_hash=input_hash,
+                        provider=provider_name,
+                        endpoint=endpoint,
+                        model=model,
+                        prompt_version=PROMPT_VERSION,
+                        schema_version=SCHEMA_VERSION,
+                        context_version=CONTEXT_VERSION,
+                        result_json=json.dumps(result),
+                    ))
+                    self.session.flush()
+            except IntegrityError:
                 pass
         except ValueError:
             self._record(passage, "invalid_output")

@@ -3364,6 +3364,47 @@ Additional grounding requirements:
                     "check it against the supplied sources."
                 )
                 answer += "\n\nWarning: " + citation_warning
+            else:
+                # Claim-support check: a cited sentence must share a distinctive
+                # literal term with the passage it cites. This cannot prove
+                # entailment, but it detects a source number attached to a claim
+                # with no textual support at all.
+                passages = {}
+                for index, item in enumerate(request.context_artifacts or [], 1):
+                    text = item.get("content_text") if isinstance(item, dict) else None
+                    if text:
+                        passages[index] = str(text).casefold()
+                stopwords = {"this", "that", "with", "from", "have", "were", "their", "which", "there", "would"}
+                unsupported = 0
+                for sentence in re.split(r"(?<=[.!?])\s+", answer):
+                    refs = re.findall(r"\[Source\s+(\d+)\]", sentence, re.IGNORECASE)
+                    if not refs:
+                        continue
+                    terms = {
+                        term.casefold()
+                        for term in re.findall(r"[A-Za-z0-9_@.-]{4,}", sentence)
+                        if term.casefold() not in stopwords and not term.isdigit()
+                    }
+                    if not terms:
+                        continue
+                    cited_text = " ".join(passages.get(int(number), "") for number in refs)
+                    if cited_text and not any(term in cited_text for term in terms):
+                        unsupported += 1
+                if unsupported:
+                    citation_warning = (
+                        f"{unsupported} cited sentence(s) share no distinctive term with the "
+                        "cited passage; treat those claims as unverified."
+                    )
+                    answer += "\n\nWarning: " + citation_warning
+            if context_warning and not re.search(
+                r"insufficient|cannot|unable|unverified|not (?:confirmed|proven)|may |might |appears",
+                answer,
+                re.IGNORECASE,
+            ):
+                answer += (
+                    "\n\nWarning: The evidence context was incomplete or truncated; "
+                    "this answer is not a complete verification."
+                )
             if truncated:
                 answer += "\n\nWarning: The model stopped at its output limit; this answer is incomplete."
 

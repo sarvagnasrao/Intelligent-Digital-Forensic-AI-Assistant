@@ -739,6 +739,14 @@ class ReportsPage(ResponsivePage):
         self.export_btn.clicked.connect(self._on_export)
         btn_row.addWidget(self.export_btn)
 
+        self.verify_hash_btn = QPushButton("Verify report hash")
+        self.verify_hash_btn.setProperty("secondary", True)
+        self.verify_hash_btn.setToolTip(
+            "Recompute the SHA-256 of the selected report file and compare it with the recorded hash."
+        )
+        self.verify_hash_btn.clicked.connect(self._on_verify_hash)
+        btn_row.addWidget(self.verify_hash_btn)
+
         btn_row.addStretch()
         layout.addLayout(btn_row)
         self.table_view.selectionModel().selectionChanged.connect(self._update_report_actions)
@@ -962,6 +970,31 @@ class ReportsPage(ResponsivePage):
         return self.report_service.get_report_by_report_id(
             self.case_context.case_id, report_id
         )
+
+    def _on_verify_hash(self):
+        report = self._selected_report()
+        if report is None or not self.report_service:
+            return
+        try:
+            result = self.report_service.verify_report_hash(report.id)
+        except Exception as exc:  # noqa: BLE001 - never report an unverified pass
+            QMessageBox.warning(self, "Verify report hash", f"Verification failed: {exc}")
+            return
+        if not result.get("exists"):
+            QMessageBox.warning(
+                self, "Verify report hash", result.get("reason", "Report file is unavailable.")
+            )
+        elif result.get("match"):
+            QMessageBox.information(
+                self, "Verify report hash",
+                f"SHA-256 matches the recorded hash ({result['recorded']}).",
+            )
+        else:
+            QMessageBox.warning(
+                self, "Verify report hash",
+                f"Report content does not match its recorded hash.\n"
+                f"Recorded: {result.get('recorded')}\nActual: {result.get('actual')}",
+            )
 
     def _on_open(self):
         report = self._selected_report()

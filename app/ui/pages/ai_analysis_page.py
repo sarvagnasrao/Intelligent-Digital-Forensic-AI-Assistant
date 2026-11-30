@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -1097,13 +1098,34 @@ class AskWorker(QObject):
                 try:
                     retrieval_started = time.perf_counter()
                     try:
-                        from app.ai.investigation_agent import InvestigationAgent
+                        from app.ai.investigation_agent import InvestigationAgent, worker_tool_planner
                         agent = InvestigationAgent(session, self.case_id)
-                        raw_items = agent.collect(
+                        planner = None
+                        if getattr(config.analysis, "agent_model_planning", False):
+                            planner = worker_tool_planner(
+                                case_id=self.case_id,
+                                provider=getattr(self, "provider", "ollama"),
+                                model=getattr(self, "model", "") or "",
+                                connection_id=getattr(self, "connection_id", None),
+                            )
+                        raw_items = agent.collect_with_plan(
                             self.retrieval_question,
+                            planner=planner,
                             expand_graph=self.expand_graph,
                             max_artifacts=self.max_artifacts,
                         )
+                        if agent.context_notes:
+                            note_lines = []
+                            for note in agent.context_notes[:6]:
+                                note_lines.append(
+                                    f"[{note.get('tool')}] "
+                                    f"{json.dumps(note.get('result'), default=str, ensure_ascii=False)[:600]}"
+                                )
+                            self.case_memory_context = (
+                                (self.case_memory_context or "")
+                                + "\nInvestigation tool observations (unverified):\n"
+                                + "\n".join(note_lines)
+                            )
                         retrieved = [
                             self._as_item(
                                 session,

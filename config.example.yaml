@@ -206,3 +206,21 @@ analysis:
   max_relationship_artifacts: 40
   # Queue polling interval, in seconds.
   poll_seconds: 4
+  # Cloud evidence analysis is opt-in per case. A non-zero RPM paces requests
+  # proactively; per-connection overrides take precedence over the global rpm.
+  cloud_enabled: false
+  cloud_connection_id: ''
+  cloud_model: ''
+  cloud_max_concurrency: 2
+  cloud_requests_per_minute: 0
+  cloud_provider_rpm: {}
+  cloud_max_retries: 3
+  cloud_max_retry_delay: 60
+  cloud_cache_ttl_hours: 24
+  # Ask the configured model to select read-only investigation tools. If the
+  # planner is unavailable the agent uses its deterministic bounded plan.
+  agent_model_planning: true
+  # Offline geographic enrichment: local GeoIP2 database and local map images.
+  # No external map or geolocation API is contacted.
+  geoip_db_path: ''
+  offline_map_dir: ''

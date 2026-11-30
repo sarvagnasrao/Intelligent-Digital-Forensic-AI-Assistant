@@ -1,5 +1,26 @@
 # IDFA Architecture
 
+## Final-sprint additions (2026-11-30)
+
+- **Investigation agent**: `app/ai/investigation_agent.py` exposes a read-only
+  tool catalogue, a worker-backed model planner (`worker_tool_planner`) and a
+  deterministic fallback. Artifact results are returned to `AskWorker`; other
+  tool results are aggregated into `context_notes` for the prompt. The model
+  has no SQL/shell/filesystem capability.
+- **Graph support**: `RelationshipSupport` is the authoritative source for
+  neighbourhood lookup, artifact-deletion cleanup and active-link filtering.
+  Legacy JSON fields remain synchronized only for existing consumers.
+- **Cloud dispatch**: per-connection pacing in `cloud_scheduler.py`,
+  cross-process slot reservations in `provider_budget.py`, in-flight task
+  cancellation in `cloud_queue.py`, TTL-based cache cleanup in
+  `AnalysisService._purge_expired_cloud_cache`, and a fail-closed consent gate
+  for cloud embeddings.
+- **Geo Map**: `app/analysis/geo.py` + `_GeoMapCanvas` handle EXIF GPS, text
+  coordinates and approximate IP regions; map imagery is supplied locally via
+  `analysis.offline_map_dir`. No network map API is used.
+
+## Original architecture
+
 ## 1. Actual current architecture
 
 IDFA is a **two-process Windows desktop application**. The GUI is a PySide6

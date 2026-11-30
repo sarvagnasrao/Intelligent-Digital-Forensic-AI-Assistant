@@ -2,14 +2,23 @@
 
 This is not a separate chatbot. It is a controlled retrieval orchestrator that
 uses the existing search, graph, timeline, memory and findings services under a
-case-scoped, read-only tool registry. Every returned item keeps its original
-artifact citation so the worker prompt can ground the answer.
+case-scoped, read-only tool registry. Every returned artifact keeps its original
+citation so the worker prompt can ground the answer.
+
+A caller-supplied ``planner`` callback can ask the configured model to select
+tools for the question (model-directed planning). When no planner is supplied,
+or the planner fails/returns an invalid plan, a deterministic bounded fallback
+plan is used so investigation is still possible without a model round-trip.
+The model never receives SQL/shell/filesystem capabilities: it may only name
+one of the registered read-only tools with validated arguments.
 """
 from __future__ import annotations
 
+import json
+import re
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from app.config import get_config
 
@@ -32,7 +41,7 @@ class ToolCall:
 
 
 class InvestigationAgent:
-    """Run a bounded, multi-step retrieval for one question."""
+    """Run a bounded, model-directed retrieval for one question."""
 
     def __init__(self, session, case_id: int, bounds: AgentBounds | None = None):
         self.session = session
@@ -41,6 +50,11 @@ class InvestigationAgent:
         self.tool_calls = 0
         self.started = time.monotonic()
         self.seen_artifact_ids: set[int] = set()
+        # Non-artifact tool results (memory, anomalies, contradictions, ...)
+        # that the prompt builder can include as structured context.
+        self.context_notes: list[dict[str, Any]] = []
+        self.planning_error: str | None = None
+        self.executed_plan: list[str] = []
 
     def _budget_ok(self) -> bool:
         if self.tool_calls >= self.bounds.max_tool_calls:
@@ -143,26 +157,51 @@ class InvestigationAgent:
 
     def tool_relationships(self, entity_value: str, limit: int = 25) -> list[dict[str, Any]]:
         self._record_call()
-        from sqlalchemy import select
+        from sqlalchemy import or_, select
         from app.analysis.models import EntityRelationship
+        needle = (entity_value or "").lower()
+        if not needle:
+            return []
         rows = self.session.execute(
             select(EntityRelationship).where(
                 EntityRelationship.case_id == self.case_id,
+                or_(
+                    EntityRelationship.left_value.ilike(f"%{needle}%"),
+                    EntityRelationship.right_value.ilike(f"%{needle}%"),
+                ),
+            ).limit(limit)
+        ).scalars().all()
+        return [{
+            "kind": row.kind.value,
+            "left": f"{row.left_type}:{row.left_value}",
+            "right": f"{row.right_type}:{row.right_value}",
+            "score": row.score,
+            "status": row.status.value,
+        } for row in rows]
+
+    def tool_graph_expand(self, seed_pks: list[int], limit: int = 25) -> list[int]:
+        """Bounded expansion from seed artifacts through shared entity values."""
+        self._record_call()
+        from sqlalchemy import select
+        from app.artifacts.models import Artifact, Entity
+        if not seed_pks:
+            return []
+        entity_rows = self.session.execute(
+            select(Entity).where(
+                Entity.artifact_id.in_(seed_pks[:10]),
+                Entity.case_id == self.case_id,
             )
         ).scalars().all()
-        out = []
-        for row in rows:
-            if entity_value.lower() in (row.left_value or "").lower() or entity_value.lower() in (row.right_value or "").lower():
-                out.append({
-                    "kind": row.kind.value,
-                    "left": f"{row.left_type}:{row.left_value}",
-                    "right": f"{row.right_type}:{row.right_value}",
-                    "score": row.score,
-                    "status": row.status.value,
-                })
-            if len(out) >= limit:
-                break
-        return out
+        values = {e.normalized_value or e.value for e in entity_rows if e.normalized_value or e.value}
+        if not values:
+            return []
+        related = self.session.execute(
+            select(Artifact.id).join(Entity, Entity.artifact_id == Artifact.id).where(
+                Artifact.case_id == self.case_id,
+                Entity.value.in_(list(values)[:20]),
+            ).limit(limit)
+        ).scalars().all()
+        return [int(pk) for pk in related]
 
     def tool_timeline(self, limit: int = 50) -> list[dict[str, Any]]:
         self._record_call()
@@ -220,97 +259,282 @@ class InvestigationAgent:
         rows = self.session.execute(
             select(ContradictionObservation).where(ContradictionObservation.case_id == self.case_id).limit(limit)
         ).scalars().all()
-        return [{"subject": r.subject, "description": r.description, "left_ref": r.left_ref, "right_ref": r.right_ref, "status": r.review_status} for r in rows]
+        return [{"subject": r.subject, "description": r.description, "left_ref": r.left_ref,
+                 "right_ref": r.right_ref, "status": r.review_status} for r in rows]
 
     def tool_compare_artifacts(self, left_pk: int, right_pk: int) -> dict[str, Any]:
         self._record_call()
         from app.artifacts.comparison_service import ArtifactComparisonService
         return ArtifactComparisonService(self.session).compare(self.case_id, left_pk, right_pk)
 
-    # ---- orchestration ----
-    def collect(self, question: str, *, expand_graph: bool = False, max_artifacts: int = 12) -> list[dict[str, Any]]:
-        """Return a list of retrieved artifact items compatible with AskWorker.
+    # ---- tool registry ----
+    def tool_catalog(self) -> list[dict[str, Any]]:
+        """Read-only tools exposed to a model planner.
 
-        Uses bounded model-directed tool selection: starts with exact references
-        and hybrid search, then conditionally expands based on results and
-        question characteristics.
+        The model may only name one of these tools with simple scalar/list
+        arguments. There is no SQL, shell or filesystem capability.
         """
-        self.bounds.max_artifacts = max(1, min(max_artifacts, self.bounds.max_artifacts))
+        return [
+            {"name": "case_metadata", "description": "Case title, status and archive state", "arguments": {}},
+            {"name": "evidence_list", "description": "Active evidence items in the case", "arguments": {}},
+            {"name": "exact_artifact_refs", "description": "Resolve explicit artifact IDs such as ART-0001",
+             "arguments": {"refs": ["string"]}},
+            {"name": "search_hybrid", "description": "Keyword + semantic search over case artifacts",
+             "arguments": {"query": "string", "limit": "int"}},
+            {"name": "artifact_inspect", "description": "Inspect one artifact by primary key",
+             "arguments": {"artifact_pk": "int"}},
+            {"name": "entities_for_artifact", "description": "Entities extracted from one artifact",
+             "arguments": {"artifact_pk": "int"}},
+            {"name": "relationships", "description": "Relationships mentioning an entity value",
+             "arguments": {"entity_value": "string", "limit": "int"}},
+            {"name": "graph_expand", "description": "Neighbour artifacts sharing entity values with seeds",
+             "arguments": {"seed_pks": ["int"], "limit": "int"}},
+            {"name": "timeline", "description": "Case timeline events", "arguments": {"limit": "int"}},
+            {"name": "memories", "description": "Recorded investigator case memories",
+             "arguments": {"question": "string", "limit": "int"}},
+            {"name": "findings", "description": "Existing findings and review status", "arguments": {"limit": "int"}},
+            {"name": "anomalies", "description": "Deterministic anomaly observations", "arguments": {"limit": "int"}},
+            {"name": "watchlist_matches", "description": "Watchlist keyword hits", "arguments": {"limit": "int"}},
+            {"name": "credential_indicators", "description": "Masked credential-like indicators", "arguments": {"limit": "int"}},
+            {"name": "contradictions", "description": "Contradiction observations", "arguments": {"limit": "int"}},
+            {"name": "compare_artifacts", "description": "Compare two artifacts",
+             "arguments": {"left_pk": "int", "right_pk": "int"}},
+        ]
+
+    def _invoke_tool(self, call: ToolCall) -> Any:
+        args = call.arguments or {}
+        handlers: dict[str, Callable[[], Any]] = {
+            "case_metadata": self.tool_case_metadata,
+            "evidence_list": self.tool_evidence_list,
+            "exact_artifact_refs": lambda: self.tool_exact_artifact_refs(
+                [str(v) for v in args.get("refs", [])]),
+            "search_hybrid": lambda: self.tool_search_hybrid(
+                str(args.get("query", "")), int(args.get("limit", 20))),
+            "artifact_inspect": lambda: self.tool_artifact_inspect(int(args["artifact_pk"])),
+            "entities_for_artifact": lambda: self.tool_entities_for_artifact(int(args["artifact_pk"])),
+            "relationships": lambda: self.tool_relationships(
+                str(args.get("entity_value", "")), int(args.get("limit", 25))),
+            "graph_expand": lambda: self.tool_graph_expand(
+                [int(v) for v in args.get("seed_pks", [])], int(args.get("limit", 25))),
+            "timeline": lambda: self.tool_timeline(int(args.get("limit", 50))),
+            "memories": lambda: self.tool_memories(str(args.get("question", "")), int(args.get("limit", 8))),
+            "findings": lambda: self.tool_findings(int(args.get("limit", 25))),
+            "anomalies": lambda: self.tool_anomalies(int(args.get("limit", 50))),
+            "watchlist_matches": lambda: self.tool_watchlist_matches(int(args.get("limit", 50))),
+            "credential_indicators": lambda: self.tool_credential_indicators(int(args.get("limit", 50))),
+            "contradictions": lambda: self.tool_contradictions(int(args.get("limit", 50))),
+            "compare_artifacts": lambda: self.tool_compare_artifacts(
+                int(args["left_pk"]), int(args["right_pk"])),
+        }
+        handler = handlers.get(call.name)
+        if handler is None:
+            raise ValueError(f"Unknown investigation tool: {call.name}")
+        return handler()
+
+    # ---- planning ----
+    def _parse_plan(self, raw: Any) -> list[ToolCall]:
+        """Parse a planner response into validated ToolCall objects."""
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        if isinstance(raw, dict):
+            raw = raw.get("tools") or raw.get("plan") or []
+        if not isinstance(raw, list):
+            raise ValueError("planner must return a list of tool calls")
+        valid = {spec["name"] for spec in self.tool_catalog()}
+        calls: list[ToolCall] = []
+        for item in raw[: self.bounds.max_steps]:
+            if isinstance(item, str):
+                name, args = item, {}
+            elif isinstance(item, dict):
+                name = item.get("tool") or item.get("name")
+                args = item.get("arguments") or item.get("args") or {}
+            else:
+                continue
+            if not isinstance(name, str) or name not in valid or not isinstance(args, dict):
+                continue
+            calls.append(ToolCall(name, args))
+        return calls
+
+    def plan(self, question: str, planner: Callable[[str, list[dict[str, Any]]], Any] | None) -> list[ToolCall]:
+        """Ask the model planner to choose tools; fall back deterministically."""
+        if planner is not None and self._budget_ok():
+            try:
+                calls = self._parse_plan(planner(question, self.tool_catalog()))
+                if calls:
+                    return calls
+            except Exception as exc:  # planner failure must not block retrieval
+                self.planning_error = str(exc)
+        return self._fallback_plan(question)
+
+    def _fallback_plan(self, question: str) -> list[ToolCall]:
+        """Deterministic, bounded plan used when no model planner is available."""
+        q_lower = question.lower()
+        calls: list[ToolCall] = []
+        refs = list(dict.fromkeys(m.group().upper() for m in re.finditer(r"\b[A-Z]{2,}-\d+\b", question)))
+        if refs:
+            calls.append(ToolCall("exact_artifact_refs", {"refs": refs}))
+        calls.append(ToolCall("search_hybrid", {"query": question, "limit": 20}))
+        if any(t in q_lower for t in ("entity", "relationship", "connected", "linked", "associated")):
+            calls.append(ToolCall("relationships", {"entity_value": question, "limit": 25}))
+        if any(t in q_lower for t in ("remember", "note", "memory", "said", "told")):
+            calls.append(ToolCall("memories", {"question": question, "limit": 8}))
+        if any(t in q_lower for t in ("anomaly", "suspicious", "unusual", "contradiction", "conflict")):
+            calls.append(ToolCall("anomalies", {"limit": 20}))
+            calls.append(ToolCall("contradictions", {"limit": 20}))
+        if any(t in q_lower for t in ("timeline", "when", "date", "chronolog")):
+            calls.append(ToolCall("timeline", {"limit": 50}))
+        if any(t in q_lower for t in ("finding", "verified", "reported")):
+            calls.append(ToolCall("findings", {"limit": 25}))
+        return calls[: self.bounds.max_steps]
+
+    # ---- orchestration ----
+    def collect_with_plan(
+        self,
+        question: str,
+        *,
+        planner: Callable[[str, list[dict[str, Any]]], Any] | None = None,
+        expand_graph: bool = False,
+        max_artifacts: int = 12,
+    ) -> list[dict[str, Any]]:
+        """Execute a bounded plan and return retrieved artifacts + context notes.
+
+        Artifact-bearing tool results are returned as AskWorker-compatible
+        items. Non-artifact results are recorded in ``self.context_notes`` so
+        the prompt builder can include them as structured, source-linked
+        context. Both are bounded by ``AgentBounds.context_chars``.
+        """
+        configured = get_config()
+        max_artifacts = max(1, min(max_artifacts, self.bounds.max_artifacts))
+        self.bounds.max_artifacts = max_artifacts
+        self.context_notes = []
+        notes_chars = 0
         items: list[dict[str, Any]] = []
         seen: set[int] = set()
 
-        def add_artifact(artifact, score=None, chunk_index=None, source=None):
-            if artifact is None or artifact.id in seen:
+        def add_artifact(artifact, score=None, chunk_index=None, source=None) -> None:
+            if artifact is None or artifact.id in seen or len(items) >= max_artifacts:
                 return
-            if len(items) >= self.bounds.max_artifacts:
-                return
-            # validate case + active evidence
             from app.evidence.models import Evidence
             evidence = self.session.get(Evidence, artifact.evidence_id)
             if evidence is None or evidence.case_id != self.case_id or evidence.removed_at is not None:
                 return
             seen.add(artifact.id)
             self.seen_artifact_ids.add(artifact.id)
-            items.append({"_artifact": artifact, "score": score, "chunk_index": chunk_index, "source": source})
+            items.append({"_artifact": artifact, "score": score, "chunk_index": chunk_index,
+                          "source": source})
 
-        import re
-        q_lower = question.lower()
+        def add_note(tool: str, result: Any) -> None:
+            nonlocal notes_chars
+            payload = json.dumps(result, default=str, ensure_ascii=False)
+            if notes_chars + len(payload) > self.bounds.context_chars:
+                return
+            if not result:
+                return
+            notes_chars += len(payload)
+            self.context_notes.append({"tool": tool, "result": result})
 
-        # Step 1: exact artifact references
-        refs = list(dict.fromkeys(m.group().upper() for m in re.finditer(r"\b[A-Z]{2,}-\d+\b", question)))
-        if refs and self._budget_ok():
-            ids = self.tool_exact_artifact_refs(refs)
-            from app.artifacts.models import Artifact
-            for pk in ids:
-                art = self.session.get(Artifact, pk)
-                if art is not None:
-                    add_artifact(art, score=None, source="exact artifact ID")
+        calls = self.plan(question, planner)
+        if expand_graph and not any(c.name == "graph_expand" for c in calls):
+            calls.append(ToolCall("graph_expand", {"seed_pks": [], "limit": 25}))
 
-        # Step 2: hybrid search (always for investigation questions)
-        if len(items) < self.bounds.max_artifacts and self._budget_ok():
-            results = self.tool_search_hybrid(question, limit=20)
-            from app.artifacts.models import Artifact
-            for result in results:
-                artifact = result.get("artifact")
-                if artifact is None:
-                    aid = result.get("artifact_id")
-                    if aid is not None:
-                        artifact = self.session.get(Artifact, aid)
-                add_artifact(artifact, score=result.get("score"), chunk_index=result.get("chunk_index"), source=result.get("source"))
-                if len(items) >= self.bounds.max_artifacts:
-                    break
+        for call in calls:
+            if not self._budget_ok():
+                break
+            if call.name == "graph_expand" and not call.arguments.get("seed_pks"):
+                call.arguments["seed_pks"] = [it["_artifact"].id for it in items[:5]]
+            try:
+                result = self._invoke_tool(call)
+            except Exception as exc:
+                add_note(call.name, {"error": str(exc)})
+                continue
+            self.executed_plan.append(call.name)
+            if call.name == "exact_artifact_refs":
+                from app.artifacts.models import Artifact
+                for pk in result or []:
+                    add_artifact(self.session.get(Artifact, pk), source="exact artifact ID")
+            elif call.name == "search_hybrid":
+                from app.artifacts.models import Artifact
+                for hit in result or []:
+                    artifact = hit.get("artifact")
+                    if artifact is None and hit.get("artifact_id") is not None:
+                        artifact = self.session.get(Artifact, hit["artifact_id"])
+                    add_artifact(artifact, score=hit.get("score"), chunk_index=hit.get("chunk_index"),
+                                 source=hit.get("source"))
+            elif call.name in {"artifact_inspect"}:
+                from app.artifacts.models import Artifact
+                if isinstance(result, dict) and result.get("artifact_pk") is not None:
+                    add_artifact(self.session.get(Artifact, result["artifact_pk"]), source="artifact inspection")
+                add_note(call.name, result)
+            elif call.name == "graph_expand":
+                from app.artifacts.models import Artifact
+                for pk in result or []:
+                    add_artifact(self.session.get(Artifact, pk), source="graph expansion")
+            else:
+                add_note(call.name, result)
 
-        # Step 3: graph expansion (when question mentions entities or expand_graph)
-        entity_terms = any(term in q_lower for term in ["entity", "relationship", "connected", "linked", "associated"])
-        if (expand_graph or entity_terms) and self._budget_ok() and items:
-            from app.artifacts.models import Artifact, Entity
-            from sqlalchemy import select
-            seed_ids = [it["_artifact"].id for it in items[:5]]
-            entity_rows = self.session.execute(
-                select(Entity).where(Entity.artifact_id.in_(seed_ids), Entity.case_id == self.case_id)
-            ).scalars().all()
-            neighbor_values = {e.normalized_value or e.value for e in entity_rows if e.normalized_value or e.value}
-            if neighbor_values:
-                related_artifacts = self.session.execute(
-                    select(Artifact).join(Entity, Entity.artifact_id == Artifact.id).where(
-                        Artifact.case_id == self.case_id,
-                        Entity.value.in_(list(neighbor_values)[:20]),
-                    )
-                ).scalars().all()
-                for art in related_artifacts:
-                    add_artifact(art, source="graph expansion")
-                    if len(items) >= self.bounds.max_artifacts:
-                        break
-
-        # Step 4: memory retrieval (when question mentions notes or memory)
-        memory_terms = any(term in q_lower for term in ["remember", "note", "memory", "said", "told"])
-        if memory_terms and self._budget_ok():
-            self.tool_memories(question, limit=5)
-
-        # Step 5: anomaly/contradiction (when question mentions suspicious or conflict)
-        anomaly_terms = any(term in q_lower for term in ["anomaly", "suspicious", "unusual", "contradiction", "conflict"])
-        if anomaly_terms and self._budget_ok():
-            self.tool_anomalies(limit=10)
-            self.tool_contradictions(limit=10)
-
+        # Keep the configured model budget visible to the prompt builder.
+        self.bounds.context_chars = min(
+            self.bounds.context_chars,
+            int(getattr(configured.analysis, "max_context_chars", self.bounds.context_chars) or self.bounds.context_chars),
+        )
         return items
+
+    def collect(self, question: str, *, expand_graph: bool = False, max_artifacts: int = 12) -> list[dict[str, Any]]:
+        """Backward-compatible entry point using the deterministic fallback plan."""
+        return self.collect_with_plan(question, planner=None, expand_graph=expand_graph,
+                                      max_artifacts=max_artifacts)
+
+
+def worker_tool_planner(
+    *, case_id: int, provider: str, model: str, connection_id: str | None = None
+) -> Callable[[str, list[dict[str, Any]]], Any]:
+    """Build a model-directed planner backed by the trusted local worker.
+
+    The planner sends only the question and the read-only tool catalogue to the
+    worker in ``mode="raw"``; no evidence text is sent at planning time and the
+    model cannot exceed the registered tool set. Any failure is handled by
+    ``InvestigationAgent.plan`` with the deterministic fallback.
+    """
+    import httpx
+    from app.config import get_config
+    from app.util.worker_auth import worker_headers
+
+    def plan(question: str, catalog: list[dict[str, Any]]) -> Any:
+        config = get_config()
+        instruction = (
+            "You are selecting retrieval tools for a digital forensic investigation. "
+            "Return ONLY a JSON object of the form "
+            "{\"tools\":[{\"tool\":\"<name>\",\"arguments\":{...}}]}. "
+            "Choose at most six tools from the catalog. Use exact_artifact_refs when "
+            "the question contains explicit artifact IDs; use search_hybrid for "
+            "general questions; use relationships/graph_expand for connection "
+            "questions; use memories/findings/anomalies/contradictions/timeline "
+            "when relevant. Never invent a tool name or an artifact ID.\n"
+            f"Question: {question}\nTool catalog: {json.dumps(catalog, ensure_ascii=False)}"
+        )
+        payload: dict[str, Any] = {
+            "case_id": case_id,
+            "question": instruction,
+            "mode": "raw",
+            "require_case_evidence": False,
+            "provider": provider,
+            "model": model,
+            "max_tokens": 256,
+            "context_window_tokens": 2048,
+            "timeout_seconds": 30,
+        }
+        path = "/generate"
+        if connection_id and provider == "openai":
+            payload["case_chat_connection_id"] = connection_id
+            path = "/generate/case-chat"
+        with httpx.Client(timeout=30.0, headers=worker_headers()) as client:
+            response = client.post(f"{config.worker.url}{path}", json=payload)
+            response.raise_for_status()
+            body = response.json()
+        answer = str(body.get("answer") or "")
+        start, end = answer.find("{"), answer.rfind("}")
+        if start >= 0 and end > start:
+            answer = answer[start:end + 1]
+        return json.loads(answer)
+
+    return plan

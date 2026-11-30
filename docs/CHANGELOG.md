@@ -1,5 +1,32 @@
 # IDFA Changelog
 
+## Final implementation sprint (2026-11-30)
+
+- `InvestigationAgent` now has a real tool registry, a model-directed planner
+  (`worker_tool_planner`) and an aggregate context path; the former keyword-only
+  router is retained as a bounded fallback. All tools are read-only and
+  case-scoped. Non-artifact tool results reach the prompt as structured notes.
+- Worker citations now check that a cited sentence shares a distinctive term
+  with its passage and append a caveat when the context was incomplete.
+- Geo Map: fixed the EXIF 3-tuple unpack, added a Kind column and EXIF/IP rows,
+  truthful per-kind counts, and auto-refresh on the visible Coordinates tab.
+- Audit hash-chain and report-hash verification are now reachable from the GUI.
+- Case bundle duplicate detection covers imported titles; oversized bundles are
+  rejected before being read into memory.
+- Case memory has alias normalization and a reachable correction action; lead
+  reconsideration deduplicates and no longer demotes verified/rejected findings.
+- Lead identities are content-based for anomalies, credentials, contradictions
+  and watchlist hits; observation re-scans no longer churn lead identities.
+- RelationshipSupport is the authoritative source for artifact-deletion and
+  active-link filtering; reviewed relationships are preserved rather than
+  deleted. Contradiction detection uses normalized grouping, bounded candidate
+  processing, stable keys and an investigator review operation.
+- Cloud: per-connection pacing, exact Retry-After, cancellable in-flight
+  requests, bounded lease renewal retries, cache TTL cleanup, cache writes
+  isolated in savepoints, and a consent gate on cloud embeddings.
+- Ledger/documentation reconciled against source: 55 canonical task IDs
+  (16 DONE, 32 REVIEW, 7 BLOCKED); verification remains unauthorized.
+
 ## Graph insertion and migration safety (2026-11-30)
 
 - `RelationshipBuilder.incremental()` now flushes before reading generated

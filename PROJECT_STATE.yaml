@@ -13,7 +13,7 @@ testing_authorized: false
 current_phase: '00'
 current:
   branch: release/idfa-desktop
-  head: 577075d9be2d04ed145d18e9d8962fbbe2b4bffb
+  head: afbbeb57d9ffcd986605b4506d1c020bda1d0a88
   working_tree: dirty
   reconciled: true
   active_task: P12-02
@@ -1041,11 +1041,20 @@ implementation_ledger:
     description: Source-support-aware incremental graph retrieval
     implementation_status: PARTIALLY_IMPLEMENTED
     verification_status: AWAITING_OWNER_AUTHORIZATION
-    modified_files: [app/analysis/relationships.py]
+    modified_files: [app/analysis/relationships.py, app/analysis/models.py, migrations/versions/022_relationship_supports.py, migrations/versions/023_relationship_support_unique.py, migrations/versions/024_relationship_support_single_source.py]
     integration_status: connected to AnalysisService._build_relationships
-    migration_requirement: none
+    migration_requirement: 022, 023, 024 (not executed)
     external_dependencies: []
-    remaining_work: normalized support table for indexed queries
+    remaining_work: owner applies migrations; runtime verification
+  P06-02-support-final:
+    description: Incremental support reconciliation with flush-ordered IDs and deletion cleanup
+    implementation_status: PARTIALLY_IMPLEMENTED
+    verification_status: AWAITING_OWNER_AUTHORIZATION
+    modified_files: [app/analysis/relationships.py, app/analysis/models.py, migrations/versions/023_relationship_support_unique.py, migrations/versions/024_relationship_support_single_source.py]
+    integration_status: connected to RelationshipBuilder.incremental and rebuild via AnalysisService._build_relationships
+    migration_requirement: 023 (dedupe before unique), 024 (single-source CHECK); not executed
+    external_dependencies: []
+    remaining_work: apply migrations; owner runtime acceptance
 approved_deferrals: []
 scope_decisions_path: docs/DECISIONS.md
 reporting_protocol: AGENTS_STRICT_REPORTING.md

@@ -1,5 +1,20 @@
 # IDFA Changelog
 
+## Graph insertion and migration safety (2026-11-30)
+
+- `RelationshipBuilder.incremental()` now flushes before reading generated
+  relationship primary keys: new objects are collected separately, flushed,
+  then their IDs are added to the reconciliation set. `None` IDs can no longer
+  reach `reconcile_support_incremental()`.
+- Deleted relationships now have their support rows removed explicitly in both
+  `incremental()` and `rebuild()`, independent of SQLite foreign-key enforcement.
+- `reconcile_support_incremental()` raises a descriptive `ValueError` for a
+  `None` or non-integer relationship ID instead of failing on `int(None)`.
+- Migration 024 documents the exact invalid-row definitions, logs removed counts
+  to the Alembic migration logger, and reflects the table via `copy_from` so
+  migration 023's unique constraints survive the batch rebuild.
+- PROJECT_STATE.yaml head reconciled to `afbbeb57…`; P06-02 ledger entries updated.
+
 ## Graph support final defect correction (2026-11-30)
 
 - Fixed undefined `values` in `RelationshipBuilder.incremental()`: initialized

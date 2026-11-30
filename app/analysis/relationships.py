@@ -24,6 +24,7 @@ from app.analysis.models import (
     EntityRelationship,
     RelationshipKind,
     RelationshipStatus,
+    RelationshipSupport,
 )
 from app.artifacts.models import Artifact, Entity, EntityType
 
@@ -163,6 +164,7 @@ class RelationshipBuilder:
         }
 
         wanted: set[tuple] = set()
+        removed_rel_ids: set[int] = set()
         for key, payload in pairs.items():
             wanted.add(key)
             row = existing.get(key)
@@ -206,10 +208,22 @@ class RelationshipBuilder:
                 row.details_json = json.dumps(details)
                 stats.kept_reviewed += 1
                 continue
+            if row.id is not None:
+                removed_rel_ids.add(row.id)
             self.session.delete(row)
             stats.removed += 1
 
         self.session.flush()
+        # Remove support rows for relationships deleted above, so a full
+        # maintenance run cannot leave orphaned support even when SQLite
+        # foreign-key enforcement is disabled.
+        if removed_rel_ids:
+            self.session.execute(
+                delete(RelationshipSupport).where(
+                    RelationshipSupport.relationship_id.in_(removed_rel_ids)
+                )
+            )
+            self.session.flush()
         # Full maintenance backfill of support rows (explicit reconstruction).
         self.populate_support_full()
         return stats
@@ -259,7 +273,20 @@ class RelationshipBuilder:
         from app.analysis.models import RelationshipSupport
         from sqlalchemy import delete
 
-        rel_ids = list({int(r) for r in relationship_ids})
+        rel_ids: set[int] = set()
+        for raw in relationship_ids:
+            if raw is None:
+                raise ValueError(
+                    "Cannot reconcile relationship support: a relationship ID is "
+                    "None (the session must be flushed before reconciliation)"
+                )
+            try:
+                rel_ids.add(int(raw))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Invalid relationship id {raw!r} for support reconciliation"
+                ) from exc
+        rel_ids = list(rel_ids)
         if not rel_ids:
             return 0
         rels = list(self.session.execute(
@@ -405,6 +432,11 @@ class RelationshipBuilder:
 
         wanted: set[tuple] = set()
         affected_rel_ids: set[int] = set()
+        # New relationships have no primary key until the session flushes, so
+        # they are tracked separately and their generated IDs are read after
+        # the flush. Adding row.id before flush would insert None here.
+        new_relationships: list[EntityRelationship] = []
+        removed_rel_ids: set[int] = set()
         for key, payload in pairs.items():
             wanted.add(key)
             row = existing.get(key)
@@ -419,6 +451,7 @@ class RelationshipBuilder:
                     status=RelationshipStatus.PENDING,
                 )
                 self.session.add(row)
+                new_relationships.append(row)
                 stats.created += 1
             else:
                 stats.updated += 1
@@ -428,7 +461,8 @@ class RelationshipBuilder:
             row.evidence_ids_json = json.dumps(payload["evidence_ids"])
             row.details_json = json.dumps(payload.get("details") or {})
             row.built_by_job_id = job_id
-            affected_rel_ids.add(row.id)
+            if row.id is not None:
+                affected_rel_ids.add(row.id)
 
         # Only drop pending edges that touch the recomputed neighbourhood.
         for key, row in existing.items():
@@ -451,12 +485,32 @@ class RelationshipBuilder:
                 row.details_json = json.dumps(details)
                 stats.kept_reviewed += 1
                 continue
+            if row.id is not None:
+                removed_rel_ids.add(row.id)
             self.session.delete(row)
             stats.removed += 1
 
+        # Flush now so every newly created relationship has its generated
+        # primary key before support reconciliation runs.
         self.session.flush()
+        for row in new_relationships:
+            if row.id is not None:
+                affected_rel_ids.add(row.id)
+
+        # Remove support rows for relationships deleted above. The DB-level
+        # ON DELETE CASCADE normally handles this, but an explicit delete keeps
+        # support consistent even when SQLite foreign-key enforcement is off.
+        if removed_rel_ids:
+            self.session.execute(
+                delete(RelationshipSupport).where(
+                    RelationshipSupport.relationship_id.in_(removed_rel_ids)
+                )
+            )
+            self.session.flush()
+
         # Reconcile support rows only for the affected relationships. Errors
-        # propagate to the caller so the transaction can be rolled back.
+        # propagate to the caller so the transaction can be rolled back. The
+        # caller owns the transaction: nothing is committed here.
         self.reconcile_support_incremental(affected_rel_ids)
         return stats
 

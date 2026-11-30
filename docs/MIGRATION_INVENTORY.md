@@ -1,4 +1,4 @@
-# IDFA migration inventory (001–024)
+# IDFA migration inventory (001–025)
 
 Reviewed 2026-11-30 by source inspection. **No migration was executed.** All
 revisions target SQLite; `batch_alter_table` is used where SQLite cannot ALTER
@@ -30,10 +30,11 @@ in place. Execution order is strictly by revision chain below.
 | 022 | 021 | `relationship_supports` + relationship/artifact/evidence indexes | Compatible | `drop_table` | None | 021 |
 | 023 | 022 | Unique constraints `(relationship_id, artifact_id)` and `(relationship_id, evidence_id)` via batch | Batch-compatible | Drops both unique constraints | **Deduplicates exact rows** before adding constraints; keeps earliest `created_at`, tie-break lowest `id` | 022 |
 | 024 | 023 | CHECK `(artifact_id IS NULL) != (evidence_id IS NULL)` via batch with `copy_from` reflection | Batch-compatible | Drops the CHECK constraint | **Deletes invalid rows** (both sources or neither) and logs counts to the Alembic migration logger; preserves 023 constraints via reflection | 023 |
+| 025 | 024 | `anomaly_observations.content_key/status` + index; `credential_indicators.content_key/status` + index; `watchlist_matches.match_key/status` + index; `watchlists.active` via batch | Batch-compatible | Drops columns/indexes | No data deletion. Legacy rows keep NULL keys and `status='active'`; services derive keys on the first scan. Uniqueness is intentionally not enforced to avoid upgrade failures on historical duplicates | 024 |
 
 ## Consolidated assessment
 
-- **Order**: `001 → 002 → … → 024`; no branches or duplicate down_revision values.
+- **Order**: `001 → 002 → … → 025`; no branches or duplicate down_revision values.
 - **Existing-database safety**: 003/005/008/012/019 use batch mode; 023 deduplicates
   before unique constraints; 024 purges invalid rows before the CHECK. 009's
   downgrade is destructive to cloud-only analysis jobs by design — downgrade

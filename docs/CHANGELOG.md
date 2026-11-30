@@ -1,5 +1,32 @@
 # IDFA Changelog
 
+## 15-agent integrated completion operation (2026-11-30)
+
+- Evidence: split-set `file_state` truthfulness, canonical segment ordering,
+  tombstone restore from newest custody event, case-scoped store/export guards.
+- Examination: status-based deleted coverage, stale-worker cancel on recovery,
+  committed-batch-safe completion with isolated memory correlation, honest
+  deleted-entry labels.
+- Extraction: real stdlib `.reg`, browser-history SQLite, EXIF/TIFF GPS, ID3/MP4/
+  WAV/FLAC parsers with parser/version/offset/error provenance; email attachment
+  digests and bounded content; warnings wired into `worker/main.py`.
+- Search: FTS syntax-vs-failure classification, one bulk embedding-cache lookup,
+  format-aware chunking, Qdrant stale-point reconciliation, hybrid field
+  attribution, query-embedding consent gate.
+- Cloud: exactly one authoritative cross-process reservation (worker-side
+  `with_lease`), desktop pacing only, invalid-cache cleanup, faster lease-loss
+  detection, provider RPM key normalization, bounded Retry-After.
+- AI: observation-driven bounded follow-up planning with no repeated tools,
+  global step/call/context caps, exact-quote validation wired into `/generate`.
+- Memory/graph/intelligence: alias normalization and append-on-new-evidence,
+  cycle-safe decision-preserving reconsideration, stable relationship identity,
+  SQL-bounded neighbourhood retrieval and support drill-down, content-keyed
+  non-destructive observation upserts via FindingService, GeoIP/map-asset states.
+- GUI: authoritative support drill-down, watchlist CRUD/matches, artifact picker,
+  geo kind filter and evidence navigation, persistent global-audit session.
+- Master: migration 025 (content keys/status), model mappings, runner recovery
+  gate fix, report-generation audit event, ledger/documentation reconciliation.
+
 ## Implementation freeze preparation (2026-11-30)
 
 - Cloud embeddings now use the same destination-scoped consent contract as

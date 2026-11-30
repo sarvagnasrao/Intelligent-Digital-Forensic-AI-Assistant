@@ -5,16 +5,26 @@ must enforce case permissions before creating/approving plans and supply trusted
 completed prerequisites for the exact scope/settings in use. This module does
 not verify those assertions or implement authentication.
 
+Callbacks own their transactions. This service never opens, commits or rolls
+back a database transaction; it only records the outcome a callback reports.
+A stage marked ``completed`` means its callback returned normally, not that
+this service verified any side effect. Cancellation is cooperative: it cannot
+undo a committed batch, it is observed between stages and through the
+``StageContext.is_cancel_requested`` probe supplied to callbacks.
+
 LIMITATION: plans, approvals, progress and errors exist only in this service
 instance's memory. They are NOT a durable queue, audit trail or crash recovery
-mechanism. Callback side effects may persist independently; cancellation cannot
-undo them and is checked only between stages. No callback is retried implicitly.
+mechanism. A failed or interrupted run can be retried with ``run()``; already
+completed stages are skipped, and ``StageContext.attempt`` / ``prior_error`` let
+a callback make its own committed work idempotent. Nothing here survives
+process exit; durable recovery belongs to the caller (for example
+``ExaminationService.mark_interrupted_jobs()``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from threading import RLock
@@ -33,6 +43,7 @@ class Stage(StrEnum):
 
 STAGES = tuple(Stage)
 PERSISTENCE_LIMITATION = "In-memory only; runs and approvals are lost on process exit."
+_RETRYABLE_STATUSES = frozenset({"interrupted", "failed"})
 
 
 def _freeze(value: Any) -> Any:
@@ -48,12 +59,18 @@ def _freeze(value: Any) -> Any:
     raise TypeError("Scope and settings must contain JSON-shaped values")
 
 
+def _never_cancelled() -> bool:
+    """Default probe for StageContext instances built outside a live run."""
+    return False
+
+
 @dataclass(frozen=True)
 class StageProgress:
     stage: Stage
     status: str = "pending"
     error: str | None = None
     blocked_by: tuple[Stage, ...] = ()
+    attempt: int = 0
 
 
 @dataclass(frozen=True)
@@ -71,6 +88,7 @@ class RunSnapshot:
     approved_at: datetime | None = None
     cancel_requested: bool = False
     persistence_limitation: str = PERSISTENCE_LIMITATION
+    note: str | None = None
 
     @property
     def progress(self) -> float:
@@ -86,6 +104,9 @@ class StageContext:
     approved_by: str | int
     scope: Mapping[str, Any]
     settings: Mapping[str, Any]
+    attempt: int = 1
+    prior_error: str | None = None
+    is_cancel_requested: Callable[[], bool] = _never_cancelled
 
 
 StageCallback = Callable[[StageContext], None]
@@ -95,6 +116,8 @@ StageCallback = Callable[[StageContext], None]
 class _Run:
     snapshot: RunSnapshot
     executing: bool = False
+    attempts: dict[Stage, int] = field(default_factory=dict)
+    prior_errors: dict[Stage, str] = field(default_factory=dict)
 
 
 class ProcessingService:
@@ -104,6 +127,13 @@ class ProcessingService:
     thread and poll ``get`` for progress; ``cancel`` is safe from another thread.
     Callbacks signal failure by raising an Exception; return values are ignored.
     There are no default callbacks, model calls, timers or automatic execution.
+
+    ``run`` resumes a run whose status is ``interrupted`` or ``failed``: stages
+    already marked ``completed`` are not executed again, so a caller that already
+    committed their work does not duplicate it. Callbacks should consult
+    ``StageContext.attempt`` / ``prior_error`` and their own durable progress to
+    make a retried stage idempotent. Cancellation is observed at stage boundaries
+    and through ``StageContext.is_cancel_requested`` inside a long callback.
     """
 
     def __init__(self, callbacks: Mapping[Stage | str, StageCallback]):
@@ -186,17 +216,96 @@ class ProcessingService:
         )
         return self._update(run, status=status, stages=stages)
 
+    def _cancel_probe(self, run: _Run) -> Callable[[], bool]:
+        """Thread-safe predicate a running callback can poll for cancellation."""
+        def probe() -> bool:
+            with self._lock:
+                return run.snapshot.cancel_requested
+
+        return probe
+
+    @staticmethod
+    def _requeue(stages: tuple[StageProgress, ...]) -> tuple[StageProgress, ...]:
+        """Prepare a new attempt without discarding completed stage outcomes."""
+        return tuple(
+            replace(item, status="pending", error=None, blocked_by=(), attempt=0)
+            if item.status in {"running", "failed", "blocked", "cancelled"}
+            else item
+            for item in stages
+        )
+
+    def recover_interrupted_runs(self) -> tuple[RunSnapshot, ...]:
+        """Reconcile runs left ``running`` without an executing thread.
+
+        A stale run belongs to a callback that exited without publishing a
+        terminal status. Completed stages are retained; the stage that was in
+        flight returns to ``pending`` so a retry re-executes it rather than
+        claiming success for work that never finished. This only repairs this
+        service's in-memory registry; durable recovery stays with the caller.
+        """
+        recovered: list[RunSnapshot] = []
+        with self._lock:
+            for run in self._runs.values():
+                if run.snapshot.status != "running" or run.executing:
+                    continue
+                run.prior_errors.update({
+                    item.stage: item.error
+                    for item in run.snapshot.stages
+                    if item.error
+                })
+                self._update(
+                    run,
+                    status="interrupted",
+                    stages=self._requeue(run.snapshot.stages),
+                    note="Recovered from an interrupted run; completed stages retained.",
+                )
+                recovered.append(run.snapshot)
+        return tuple(recovered)
+
     def run(self, run_id: str) -> RunSnapshot:
         with self._lock:
             run = self._runs[run_id]
-            if run.executing or run.snapshot.status != "approved":
+            if run.executing:
+                raise ValueError("Run is already executing")
+            status = run.snapshot.status
+            resuming = status in _RETRYABLE_STATUSES
+            if not resuming and status != "approved":
                 raise ValueError("Run requires explicit approval and can execute only once")
+            if resuming:
+                run.prior_errors.update({
+                    item.stage: item.error
+                    for item in run.snapshot.stages
+                    if item.error
+                })
+                self._update(
+                    run,
+                    status="running",
+                    stages=self._requeue(run.snapshot.stages),
+                    cancel_requested=False,
+                    note=f"Resumed after {status}; completed stages retained.",
+                )
+            else:
+                self._update(run, status="running", note=None)
             run.executing = True
-            self._update(run, status="running")
-        try:
             available = set(run.snapshot.completed_prerequisites)
+            available.update(
+                item.stage
+                for item in run.snapshot.stages
+                if item.status == "completed"
+            )
+            probe = self._cancel_probe(run)
+        try:
             for stage in run.snapshot.selected_stages:
                 with self._lock:
+                    current = next(
+                        item for item in run.snapshot.stages if item.stage == stage
+                    )
+                    if current.status == "completed":
+                        # A prior attempt already returned successfully for this
+                        # stage; its commits belong to the caller and must not
+                        # be produced a second time by a retry.
+                        available.add(stage)
+                        continue
                     if run.snapshot.cancel_requested:
                         return self._finish_pending(run, "cancelled")
                     missing = tuple(
@@ -210,10 +319,14 @@ class ProcessingService:
                             for item in run.snapshot.stages
                         )
                         return self._update(run, status="blocked", stages=stages)
+                    attempt = run.attempts.get(stage, 0) + 1
+                    run.attempts[stage] = attempt
                     self._update(
                         run,
                         stages=tuple(
-                            replace(item, status="running") if item.stage == stage else item
+                            replace(item, status="running", attempt=attempt)
+                            if item.stage == stage
+                            else item
                             for item in run.snapshot.stages
                         ),
                     )
@@ -230,30 +343,72 @@ class ProcessingService:
                             snapshot.approved_by,
                             snapshot.scope,
                             snapshot.settings,
+                            attempt=attempt,
+                            prior_error=run.prior_errors.get(stage),
+                            is_cancel_requested=probe,
                         )
                     )
                 except Exception as exc:
+                    # Keep every completed stage untouched. The service owns no
+                    # transaction, so already committed batches survive here;
+                    # a later run() resumes from the failed stage only.
                     with self._lock:
                         stages = tuple(
-                            replace(item, status="failed", error=f"{type(exc).__name__}: {exc}")
+                            replace(
+                                item,
+                                status="failed",
+                                error=f"{type(exc).__name__}: {exc}",
+                            )
                             if item.stage == stage
                             else replace(item, status="blocked", blocked_by=(stage,))
                             if item.status == "pending"
                             else item
                             for item in run.snapshot.stages
                         )
-                        return self._update(run, status="failed", stages=stages)
+                        return self._update(
+                            run,
+                            status="failed",
+                            stages=stages,
+                            note=(
+                                "Stage failed; completed stages were retained. Fix the "
+                                "cause and call run() again to resume."
+                            ),
+                        )
                 with self._lock:
                     available.add(stage)
+                    run.prior_errors.pop(stage, None)
                     self._update(
                         run,
                         stages=tuple(
-                            replace(item, status="completed") if item.stage == stage else item
+                            replace(item, status="completed")
+                            if item.stage == stage
+                            else item
                             for item in run.snapshot.stages
                         ),
                     )
             with self._lock:
-                return self._update(run, status="completed")
+                if run.snapshot.cancel_requested:
+                    self._finish_pending(run, "cancelled")
+                    return run.snapshot
+                return self._update(run, status="completed", note=None)
+        except BaseException as exc:
+            # KeyboardInterrupt, SystemExit, asyncio.CancelledError and other
+            # BaseException exits must not leave a truthful-looking "running"
+            # run that can never be retried.
+            with self._lock:
+                stages = tuple(
+                    replace(item, status="pending", error=None, blocked_by=(), attempt=0)
+                    if item.status == "running"
+                    else item
+                    for item in run.snapshot.stages
+                )
+                self._update(
+                    run,
+                    status="interrupted",
+                    stages=stages,
+                    note=f"Interrupted by {type(exc).__name__}: {exc}",
+                )
+            raise
         finally:
             with self._lock:
                 run.executing = False

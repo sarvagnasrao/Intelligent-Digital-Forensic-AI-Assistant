@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Any, cast
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.engine import CursorResult, Row
 from sqlalchemy.orm import Session
 
@@ -59,6 +59,18 @@ GENERIC_VALUES = {
 # small exact-match list avoids guessing from domains or substrings (e.g.
 # help.person@example.org). Such an address can still corroborate another link.
 GENERIC_EMAIL_LOCAL_PARTS = {"help", "helpdesk", "help-desk", "support"}
+
+# SQLite's default bound-parameter ceiling is 999. Every IN list built from
+# case data is emitted in batches of this size so a large neighbourhood never
+# silently drops rows (or fails the statement outright).
+ID_BATCH_SIZE = 400
+
+
+def _batched(values):
+    """Yield stable, bounded slices of an arbitrary iterable of ids."""
+    items = list(values)
+    for start in range(0, len(items), ID_BATCH_SIZE):
+        yield items[start:start + ID_BATCH_SIZE]
 
 
 def _generic_role_mailbox(key: tuple[str, str]) -> bool:
@@ -126,6 +138,80 @@ def _pair_key(
     return (kind.value, left[0], left[1], right[0], right[1])
 
 
+def relationship_identity(
+    kind: RelationshipKind | str,
+    left: tuple[str, str],
+    right: tuple[str, str],
+) -> str:
+    """Stable, case-scoped identity of a relationship.
+
+    An edge is identified by its ordered sides and kind, never by the
+    auto-increment primary key (which changes when an edge is re-created). The
+    same identity is produced from freshly computed pairs and from a stored row,
+    so a reviewer's decision and its support links can be followed across
+    re-examinations and rebuilds.
+    """
+    kind_value = kind.value if isinstance(kind, RelationshipKind) else str(kind)
+    left, right = sorted((left, right))
+    return "\x00".join((kind_value, left[0], left[1], right[0], right[1]))
+
+
+def relationship_identity_for_row(row: EntityRelationship) -> str:
+    """Compute the stable identity of a stored relationship row."""
+    return relationship_identity(
+        row.kind,
+        (row.left_type, _relationship_value(row.left_type, row.left_value)),
+        (row.right_type, _relationship_value(row.right_type, row.right_value)),
+    )
+
+
+def support_for_relationship(
+    session: Session, case_id: int, relationship_id: int
+) -> list[dict[str, Any]]:
+    """Authoritative source links for one relationship (UI drill-down).
+
+    Reads the normalized ``RelationshipSupport`` table, not the JSON
+    provenance blobs. Artifact and evidence rows are left-joined so the UI can
+    show names, paths and evidence references next to each link. A relationship
+    outside ``case_id`` yields no rows; malformed or unknown ids are harmless.
+    """
+    from app.evidence.models import Evidence
+
+    try:
+        rel_id = int(relationship_id)
+    except (TypeError, ValueError):
+        return []
+    rel = session.get(EntityRelationship, rel_id)
+    if rel is None or rel.case_id != case_id:
+        return []
+    identity = relationship_identity_for_row(rel)
+    rows = session.execute(
+        select(RelationshipSupport, Artifact, Evidence)
+        .select_from(RelationshipSupport)
+        .where(RelationshipSupport.relationship_id == rel_id)
+        .outerjoin(Artifact, RelationshipSupport.artifact_id == Artifact.id)
+        .outerjoin(Evidence, RelationshipSupport.evidence_id == Evidence.id)
+        .order_by(RelationshipSupport.id)
+    ).all()
+    result: list[dict[str, Any]] = []
+    for support, artifact, evidence in rows:
+        result.append({
+            "support_id": support.id,
+            "relationship_id": rel_id,
+            "relationship_key": identity,
+            "source_type": "artifact" if support.artifact_id is not None else "evidence",
+            "artifact_id": support.artifact_id,
+            "artifact_guid": artifact.artifact_id if artifact is not None else None,
+            "artifact_name": artifact.name if artifact is not None else None,
+            "source_path": artifact.source_path if artifact is not None else None,
+            "evidence_id": support.evidence_id,
+            "evidence_ref": evidence.evidence_id if evidence is not None else None,
+            "evidence_name": evidence.name if evidence is not None else None,
+            "created_at": support.created_at.isoformat() if support.created_at else None,
+        })
+    return result
+
+
 class RelationshipBuilder:
     def __init__(
         self,
@@ -140,6 +226,10 @@ class RelationshipBuilder:
     # ------------------------------------------------------------------
     # Public entry point
     # ------------------------------------------------------------------
+    def support_for_relationship(self, relationship_id: int) -> list[dict[str, Any]]:
+        """UI drill-down entry point; see the module-level helper for fields."""
+        return support_for_relationship(self.session, self.case_id, relationship_id)
+
     def rebuild(self, job_id: int | None = None) -> RelationshipStats:
         stats = RelationshipStats()
 
@@ -150,12 +240,11 @@ class RelationshipBuilder:
             stats.duplicates = len(duplicates)
             pairs.update(duplicates)
 
+        # Stable identity keys keep a reviewed row and its support links tied to
+        # the same logical edge even though the integer primary key is local to
+        # one rebuild.
         existing = {
-            _pair_key(
-                row.kind,
-                (row.left_type, _relationship_value(row.left_type, row.left_value)),
-                (row.right_type, _relationship_value(row.right_type, row.right_value)),
-            ): row
+            relationship_identity_for_row(row): row
             for row in self.session.execute(
                 select(EntityRelationship).where(
                     EntityRelationship.case_id == self.case_id
@@ -163,11 +252,14 @@ class RelationshipBuilder:
             ).scalars()
         }
 
-        wanted: set[tuple] = set()
+        wanted: set[str] = set()
         removed_rel_ids: set[int] = set()
         for key, payload in pairs.items():
-            wanted.add(key)
-            row = existing.get(key)
+            identity = relationship_identity(
+                payload["kind"], payload["left"], payload["right"]
+            )
+            wanted.add(identity)
+            row = existing.get(identity)
             if row is None:
                 row = EntityRelationship(
                     case_id=self.case_id,
@@ -217,20 +309,26 @@ class RelationshipBuilder:
         # Remove support rows for relationships deleted above, so a full
         # maintenance run cannot leave orphaned support even when SQLite
         # foreign-key enforcement is disabled.
-        if removed_rel_ids:
+        for batch in _batched(removed_rel_ids):
             self.session.execute(
                 delete(RelationshipSupport).where(
-                    RelationshipSupport.relationship_id.in_(removed_rel_ids)
+                    RelationshipSupport.relationship_id.in_(batch)
                 )
             )
+        if removed_rel_ids:
             self.session.flush()
         # Full maintenance backfill of support rows (explicit reconstruction).
         self.populate_support_full()
         return stats
 
     def _desired_support(self, rel: EntityRelationship) -> tuple[set[int], set[int]]:
-        """Validate and return (artifact_ids, evidence_ids) supported by a relationship."""
-        import json
+        """Return live (artifact_ids, evidence_ids) referenced by a relationship.
+
+        Malformed stored JSON is a data-integrity error and raises. References to
+        artifacts/evidence that no longer exist or left the case are expected
+        after a deletion: they are dropped instead of being re-inserted into the
+        authoritative support table, so reconciliation removes the stale links.
+        """
         from app.evidence.models import Evidence
 
         try:
@@ -241,26 +339,40 @@ class RelationshipBuilder:
             evidence_ids = json.loads(rel.evidence_ids_json or "[]")
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Invalid evidence_ids_json for relationship {rel.id}") from exc
-        valid_artifacts = set()
+
+        wanted_artifacts: set[int] = set()
         for aid in artifact_ids:
             try:
-                aid_int = int(aid)
+                wanted_artifacts.add(int(aid))
             except (TypeError, ValueError):
                 raise ValueError(f"Invalid artifact id {aid!r} in relationship {rel.id}")
-            art = self.session.get(Artifact, aid_int)
-            if art is None or art.case_id != self.case_id:
-                raise ValueError(f"Artifact {aid_int} is not in case {self.case_id}")
-            valid_artifacts.add(aid_int)
-        valid_evidence = set()
+        wanted_evidence: set[int] = set()
         for eid in evidence_ids:
             try:
-                eid_int = int(eid)
+                wanted_evidence.add(int(eid))
             except (TypeError, ValueError):
                 raise ValueError(f"Invalid evidence id {eid!r} in relationship {rel.id}")
-            ev = self.session.get(Evidence, eid_int)
-            if ev is None or ev.case_id != self.case_id:
-                raise ValueError(f"Evidence {eid_int} is not in case {self.case_id}")
-            valid_evidence.add(eid_int)
+
+        valid_artifacts: set[int] = set()
+        for batch in _batched(wanted_artifacts):
+            valid_artifacts.update(
+                self.session.execute(
+                    select(Artifact.id).where(
+                        Artifact.case_id == self.case_id,
+                        Artifact.id.in_(batch),
+                    )
+                ).scalars().all()
+            )
+        valid_evidence: set[int] = set()
+        for batch in _batched(wanted_evidence):
+            valid_evidence.update(
+                self.session.execute(
+                    select(Evidence.id).where(
+                        Evidence.case_id == self.case_id,
+                        Evidence.id.in_(batch),
+                    )
+                ).scalars().all()
+            )
         return valid_artifacts, valid_evidence
 
     def reconcile_support_incremental(self, relationship_ids) -> int:
@@ -270,9 +382,6 @@ class RelationshipBuilder:
         relationships only, and leaves all unrelated support untouched.
         Errors propagate so the caller can roll back the transaction.
         """
-        from app.analysis.models import RelationshipSupport
-        from sqlalchemy import delete
-
         rel_ids: set[int] = set()
         for raw in relationship_ids:
             if raw is None:
@@ -286,25 +395,29 @@ class RelationshipBuilder:
                 raise ValueError(
                     f"Invalid relationship id {raw!r} for support reconciliation"
                 ) from exc
-        rel_ids = list(rel_ids)
+        rel_ids = sorted(rel_ids)
         if not rel_ids:
             return 0
-        rels = list(self.session.execute(
-            select(EntityRelationship).where(
-                EntityRelationship.case_id == self.case_id,
-                EntityRelationship.id.in_(rel_ids),
-            )
-        ).scalars().all())
+        rels: list[EntityRelationship] = []
+        for batch in _batched(rel_ids):
+            rels.extend(self.session.execute(
+                select(EntityRelationship).where(
+                    EntityRelationship.case_id == self.case_id,
+                    EntityRelationship.id.in_(batch),
+                )
+            ).scalars().all())
         # Only relationships actually in this case are touched.
         actual_ids = [rel.id for rel in rels]
         if not actual_ids:
             return 0
 
-        existing = list(self.session.execute(
-            select(RelationshipSupport).where(
-                RelationshipSupport.relationship_id.in_(actual_ids)
-            )
-        ).scalars().all())
+        existing: list[RelationshipSupport] = []
+        for batch in _batched(actual_ids):
+            existing.extend(self.session.execute(
+                select(RelationshipSupport).where(
+                    RelationshipSupport.relationship_id.in_(batch)
+                )
+            ).scalars().all())
         existing_artifact = {(row.relationship_id, row.artifact_id) for row in existing if row.artifact_id is not None}
         existing_evidence = {(row.relationship_id, row.evidence_id) for row in existing if row.evidence_id is not None}
 
@@ -360,15 +473,16 @@ class RelationshipBuilder:
             return stats
 
         # Bounded neighbourhood retrieval: only affected artifacts and their
-        # direct neighbours, not the entire case graph.
-        affected_entities = list(
-            self.session.execute(
+        # direct neighbours, not the entire case graph. IN lists are batched so
+        # a large evidence item never loses edges to a parameter ceiling.
+        affected_entities: list[Entity] = []
+        for batch in _batched(affected):
+            affected_entities.extend(self.session.execute(
                 select(Entity).where(
                     Entity.case_id == self.case_id,
-                    Entity.artifact_id.in_(affected),
+                    Entity.artifact_id.in_(batch),
                 )
-            ).scalars()
-        )
+            ).scalars().all())
         affected_keys = {_key(entity) for entity in affected_entities}
         neighborhood = set(affected)
         # Initialize before the conditional: artifacts without extracted
@@ -377,12 +491,14 @@ class RelationshipBuilder:
         if affected_keys:
             # Indexed query for entities sharing any affected normalized value.
             values = {key[1] for key in affected_keys}
-            neighbor_artifacts = self.session.execute(
-                select(Entity.artifact_id).where(
-                    Entity.case_id == self.case_id,
-                    Entity.normalized_value.in_(list(values)[:200]),
-                )
-            ).scalars().all()
+            neighbor_artifacts: list[int] = []
+            for batch in _batched(values):
+                neighbor_artifacts.extend(self.session.execute(
+                    select(Entity.artifact_id).where(
+                        Entity.case_id == self.case_id,
+                        Entity.normalized_value.in_(batch),
+                    )
+                ).scalars().all())
             neighborhood.update(int(a) for a in neighbor_artifacts if a is not None)
 
         entity_pairs, artifact_pairs = self._collect_pairs(stats, allowed_artifacts=neighborhood)
@@ -393,35 +509,35 @@ class RelationshipBuilder:
             pairs.update(duplicates)
 
         # Only load existing edges touching the affected neighbourhood.
-        affected_values = set(values)
-        affected_values.update(
-            str(row.artifact_id).lower() for row in self.session.execute(
-                select(Artifact.artifact_id).where(Artifact.id.in_(affected))
-            ).all()
-        )
         from sqlalchemy import or_
-        from app.analysis.models import RelationshipSupport
+
+        affected_values = set(values)
+        for batch in _batched(affected):
+            affected_values.update(
+                str(row.artifact_id).lower() for row in self.session.execute(
+                    select(Artifact.artifact_id).where(Artifact.id.in_(batch))
+                ).all()
+            )
 
         # Indexed support lookup: query the normalized support table for edges
         # whose supporting artifacts are affected. This replaces fragile JSON
         # LIKE matching that could correlate unrelated numeric IDs.
-        support_rel_ids = self.session.execute(
-            select(RelationshipSupport.relationship_id).where(
-                RelationshipSupport.artifact_id.in_(list(affected)[:400])
-            )
-        ).scalars().all()
-        conditions = [
-            EntityRelationship.left_value.in_(list(affected_values)[:400]),
-            EntityRelationship.right_value.in_(list(affected_values)[:400]),
-        ]
-        if support_rel_ids:
-            conditions.append(EntityRelationship.id.in_(list(support_rel_ids)[:400]))
+        support_rel_ids: set[int] = set()
+        for batch in _batched(affected):
+            support_rel_ids.update(self.session.execute(
+                select(RelationshipSupport.relationship_id).where(
+                    RelationshipSupport.artifact_id.in_(batch)
+                )
+            ).scalars().all())
+        # The falsy seed keeps the OR valid when no value or support was found.
+        conditions = [EntityRelationship.id.in_([])]
+        for batch in _batched(affected_values):
+            conditions.append(EntityRelationship.left_value.in_(batch))
+            conditions.append(EntityRelationship.right_value.in_(batch))
+        for batch in _batched(support_rel_ids):
+            conditions.append(EntityRelationship.id.in_(batch))
         existing = {
-            _pair_key(
-                row.kind,
-                (row.left_type, _relationship_value(row.left_type, row.left_value)),
-                (row.right_type, _relationship_value(row.right_type, row.right_value)),
-            ): row
+            relationship_identity_for_row(row): row
             for row in self.session.execute(
                 select(EntityRelationship).where(
                     EntityRelationship.case_id == self.case_id,
@@ -430,7 +546,7 @@ class RelationshipBuilder:
             ).scalars()
         }
 
-        wanted: set[tuple] = set()
+        wanted: set[str] = set()
         affected_rel_ids: set[int] = set()
         # New relationships have no primary key until the session flushes, so
         # they are tracked separately and their generated IDs are read after
@@ -438,8 +554,11 @@ class RelationshipBuilder:
         new_relationships: list[EntityRelationship] = []
         removed_rel_ids: set[int] = set()
         for key, payload in pairs.items():
-            wanted.add(key)
-            row = existing.get(key)
+            identity = relationship_identity(
+                payload["kind"], payload["left"], payload["right"]
+            )
+            wanted.add(identity)
+            row = existing.get(identity)
             if row is None:
                 row = EntityRelationship(
                     case_id=self.case_id,
@@ -484,6 +603,10 @@ class RelationshipBuilder:
                 details["unsupported_after_rebuild"] = True
                 row.details_json = json.dumps(details)
                 stats.kept_reviewed += 1
+                # Reconcile this kept edge too: stale support rows pointing at
+                # deleted artifacts must not survive next to a preserved review.
+                if row.id is not None:
+                    affected_rel_ids.add(row.id)
                 continue
             if row.id is not None:
                 removed_rel_ids.add(row.id)
@@ -500,12 +623,13 @@ class RelationshipBuilder:
         # Remove support rows for relationships deleted above. The DB-level
         # ON DELETE CASCADE normally handles this, but an explicit delete keeps
         # support consistent even when SQLite foreign-key enforcement is off.
-        if removed_rel_ids:
+        for batch in _batched(removed_rel_ids):
             self.session.execute(
                 delete(RelationshipSupport).where(
-                    RelationshipSupport.relationship_id.in_(removed_rel_ids)
+                    RelationshipSupport.relationship_id.in_(batch)
                 )
             )
+        if removed_rel_ids:
             self.session.flush()
 
         # Reconcile support rows only for the affected relationships. Errors
@@ -520,10 +644,22 @@ class RelationshipBuilder:
     def _collect_pairs(
         self, stats: RelationshipStats, allowed_artifacts: set[int] | None = None
     ) -> tuple[dict[tuple, dict], dict[tuple, dict]]:
-        stmt = select(Entity).where(Entity.case_id == self.case_id).order_by(Entity.artifact_id, Entity.id)
-        rows = list(self.session.execute(stmt).scalars())
+        stmt = select(Entity).where(Entity.case_id == self.case_id)
         if allowed_artifacts is not None:
-            rows = [entity for entity in rows if entity.artifact_id in allowed_artifacts]
+            if not allowed_artifacts:
+                return {}, {}
+            # Push the neighborhood filter into SQL: an incremental run must not
+            # load every entity in the case just to discard most of them.
+            rows: list[Entity] = []
+            for batch in _batched(allowed_artifacts):
+                rows.extend(self.session.execute(
+                    stmt.where(Entity.artifact_id.in_(batch))
+                    .order_by(Entity.artifact_id, Entity.id)
+                ).scalars().all())
+        else:
+            rows = list(self.session.execute(
+                stmt.order_by(Entity.artifact_id, Entity.id)
+            ).scalars())
         stats.entities = len(rows)
         if not rows:
             return {}, {}
@@ -568,12 +704,14 @@ class RelationshipBuilder:
 
         # A sample must be drawn from a supporting artifact's current text,
         # never an arbitrary cached snippet for the same value in another file.
-        texts = dict(self.session.execute(
-            select(Artifact.id, Artifact.content_text).where(
-                Artifact.case_id == self.case_id,
-                Artifact.id.in_(per_artifact),
-            )
-        ).all()) if per_artifact else {}
+        texts: dict[int, str | None] = {}
+        for batch in _batched(per_artifact):
+            texts.update(self.session.execute(
+                select(Artifact.id, Artifact.content_text).where(
+                    Artifact.case_id == self.case_id,
+                    Artifact.id.in_(batch),
+                )
+            ).all())
         samples: dict[tuple[int, tuple[str, str]], str] = {}
         for entity in rows:
             text = texts.get(entity.artifact_id) or ""
@@ -664,15 +802,19 @@ class RelationshipBuilder:
             for left_id, right_id in combinations(group, 2):
                 shared.setdefault((left_id, right_id), set()).add(labelled)
 
-        index = self._artifact_index()
+        # Only artifacts present in the (already bounded) entity neighbourhood
+        # are needed for names and paths; do not load the whole case index.
+        index = self._artifact_index(set(per_artifact))
         # Excerpts must come from the current artifact text, not a cached model
         # snippet. Invalid or stale offsets are omitted rather than guessed.
         candidate_ids = {ident for pair in shared for ident in pair}
-        texts = dict(self.session.execute(
-            select(Artifact.id, Artifact.content_text).where(
-                Artifact.case_id == self.case_id, Artifact.id.in_(candidate_ids)
-            )
-        ).all()) if candidate_ids else {}
+        texts: dict[int, str | None] = {}
+        for batch in _batched(candidate_ids):
+            texts.update(self.session.execute(
+                select(Artifact.id, Artifact.content_text).where(
+                    Artifact.case_id == self.case_id, Artifact.id.in_(batch)
+                )
+            ).all())
         excerpts: dict[tuple[int, tuple[str, str]], str] = {}
         for entity in entities:
             text = texts.get(entity.artifact_id) or ""
@@ -739,52 +881,80 @@ class RelationshipBuilder:
             }
         return pairs
 
-    def _artifact_index(self) -> dict[int, Row[int, str, str, str | None, int]]:
-        rows = self.session.execute(
+    def _artifact_index(
+        self, allowed_artifacts: set[int] | None = None
+    ) -> dict[int, Row[int, str, str, str | None, int]]:
+        stmt = (
             select(Artifact.id, Artifact.artifact_id, Artifact.name,
                    Artifact.source_path, Artifact.evidence_id)
             .where(Artifact.case_id == self.case_id)
-        ).all()
+        )
+        rows: list[Row[int, str, str, str | None, int]] = []
+        if allowed_artifacts is not None:
+            for batch in _batched(allowed_artifacts):
+                rows.extend(self.session.execute(stmt.where(Artifact.id.in_(batch))).all())
+        else:
+            rows = list(self.session.execute(stmt).all())
         return {row.id: row for row in rows}
 
     def _evidence_ids(self, artifact_ids: list[int]) -> list[int]:
-        if not artifact_ids:
-            return []
-        rows = self.session.execute(
-            select(Artifact.evidence_id).where(Artifact.id.in_(artifact_ids))
-        ).scalars().all()
-        return sorted({int(value) for value in rows if value is not None})
+        evidence_ids: set[int] = set()
+        for batch in _batched(artifact_ids):
+            evidence_ids.update(
+                self.session.execute(
+                    select(Artifact.evidence_id).where(
+                        Artifact.case_id == self.case_id,
+                        Artifact.id.in_(batch),
+                    )
+                ).scalars().all()
+            )
+        return sorted({int(value) for value in evidence_ids if value is not None})
 
     # ------------------------------------------------------------------
     # Duplicate content
     # ------------------------------------------------------------------
     def _collect_duplicates(self, allowed_artifacts: set[int] | None = None) -> dict[tuple, dict]:
         """One edge per extra copy, all pointing at the group's first artifact."""
-        rows = self.session.execute(
-            select(
-                Artifact.id,
-                Artifact.artifact_id,
-                Artifact.content_hash,
-                Artifact.source_path,
-                Artifact.evidence_id,
-            )
-            .where(
-                Artifact.case_id == self.case_id,
-                Artifact.content_hash.is_not(None),
-                Artifact.content_hash != "",
-            )
-            .order_by(Artifact.id)
-        ).all()
-        # Keep full groups that touch the affected neighborhood.
-        if allowed_artifacts is not None:
-            grouped = {}
-            for row in rows:
-                grouped.setdefault(str(row.content_hash).lower(), []).append(row)
-            filtered_rows = []
-            for content_hash, group in grouped.items():
-                if any(item.id in allowed_artifacts for item in group):
-                    filtered_rows.extend(group)
-            rows = filtered_rows
+        base = select(
+            Artifact.id,
+            Artifact.artifact_id,
+            Artifact.content_hash,
+            Artifact.source_path,
+            Artifact.evidence_id,
+        ).where(
+            Artifact.case_id == self.case_id,
+            Artifact.content_hash.is_not(None),
+            Artifact.content_hash != "",
+        )
+        rows: list[Row] = []
+        if allowed_artifacts is None:
+            rows = list(self.session.execute(base.order_by(Artifact.id)).all())
+        else:
+            if not allowed_artifacts:
+                return {}
+            # Two bounded SQL queries: hashes present in the affected artifacts,
+            # then the full groups for those hashes. Complete groups are kept,
+            # but an incremental run no longer scans every hashed artifact in
+            # the case to find them.
+            hashes: set[str] = set()
+            for batch in _batched(allowed_artifacts):
+                hashes.update(
+                    str(value).lower() for value in self.session.execute(
+                        select(Artifact.content_hash).where(
+                            Artifact.case_id == self.case_id,
+                            Artifact.id.in_(batch),
+                            Artifact.content_hash.is_not(None),
+                            Artifact.content_hash != "",
+                        )
+                    ).scalars().all()
+                )
+            if not hashes:
+                return {}
+            for batch in _batched(hashes):
+                rows.extend(self.session.execute(
+                    base.where(func.lower(Artifact.content_hash).in_(batch))
+                    .order_by(Artifact.id)
+                ).all())
 
         groups: dict[str, list] = {}
         for row in rows:

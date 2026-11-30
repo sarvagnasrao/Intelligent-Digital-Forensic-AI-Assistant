@@ -1102,6 +1102,27 @@ class ArtifactsSearchPage(ResponsivePage):
         if self.search_service and self.case_context and not self._last_search_query:
             self._load_case_artifacts()
 
+    def focus_artifact(self, artifact_pk: int) -> None:
+        """Show the case inventory and select one artifact by primary key."""
+        if not self.search_service or not self.case_context:
+            return
+        self._show_all_artifacts()
+        model = self.table_model
+        for row in range(model.rowCount()):
+            result = model.get_result_at_row(row)
+            artifact = result.get("artifact") if result else None
+            if artifact is None or getattr(artifact, "id", None) != artifact_pk:
+                continue
+            index = model.index(row, 0)
+            selection = self.table_view.selectionModel()
+            selection.clearSelection()
+            selection.select(
+                index, selection.SelectionFlag.Select | selection.SelectionFlag.Rows,
+            )
+            self.table_view.setCurrentIndex(index)
+            self.table_view.scrollTo(index, QAbstractItemView.ScrollHint.EnsureVisible)
+            return
+
     def shutdown(self) -> None:
         """Stop search and indexing so closing the window cannot abort Qt."""
         qt_threads.stop(getattr(self, "_worker_thread", None))

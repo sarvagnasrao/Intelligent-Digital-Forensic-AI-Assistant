@@ -11,7 +11,7 @@ task and is not counted.
 
 ## Commit convention (implementation freeze)
 
-- **Implementation commit**: `82e5771c5222a6254ea6b36c6f654efd263e9148` —
+- **Implementation commit**: `224962bdeb49048183cfdc754e4ba63bc898a1b3` —
   production source changes of the final implementation sprint.
 - **Prior state-reconciliation commit**: `0f5ded90e981945af7b120f9c19ab506053ac0f5`
   — PROJECT_STATE head update only.

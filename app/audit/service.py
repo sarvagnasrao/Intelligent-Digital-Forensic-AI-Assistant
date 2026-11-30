@@ -18,6 +18,47 @@ if TYPE_CHECKING:
     from app.auth.models import Case
 
 
+# Imported historical audit rows are provenance only. They keep their original
+# details but never carry a live chain hash, so they must be excluded from both
+# chain-linking and chain verification. The prefix cannot collide with normal
+# event ids, which are always ``AUD-<12 hex>``.
+IMPORTED_EVENT_ID_PREFIX = "AUD-IMPORTED-"
+# Deterministic id for the single chained event that records a bundle import.
+# Used by CaseBundleService as a content-addressed duplicate guard.
+BUNDLE_IMPORT_MARKER_PREFIX = "IMPORT-"
+
+
+def _audit_canonical_json(event: AuditEvent) -> str:
+    """The one canonical representation used for hashing and verification.
+
+    Both writers and verifiers must call this; duplicating the field map is
+    what lets a chain silently drift out of sync.
+    """
+    return json.dumps(
+        {
+            "event_id": event.event_id,
+            "case_id": event.case_id,
+            "user_id": event.user_id,
+            "event_type": event.event_type,
+            "action": event.action,
+            "result": event.result,
+            "target_type": event.target_type,
+            "target_id": event.target_id,
+            "details_json": event.details_json,
+            "error_message": event.error_message,
+            "timestamp": event.timestamp.isoformat() if event.timestamp else None,
+            "previous_hash": event.previous_hash,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+
+
+def is_imported_history_event(event: AuditEvent) -> bool:
+    """True for historical audit rows restored from a case bundle."""
+    return str(getattr(event, "event_id", "") or "").startswith(IMPORTED_EVENT_ID_PREFIX)
+
+
 class AuditService:
     """Service for managing audit trail events."""
 
@@ -41,14 +82,30 @@ class AuditService:
         ip_address: str | None = None,
         user_agent: str | None = None,
         request_id: str | None = None,
+        event_id: str | None = None,
     ) -> AuditEvent:
-        """Log an audit event with a best-effort tamper-evident chain hash."""
-        previous = self.session.execute(
-            select(AuditEvent.event_hash).order_by(AuditEvent.id.desc()).limit(1)
-        ).scalar_one_or_none()
-        previous_hash = previous if isinstance(previous, str) else None
+        """Log an audit event with a best-effort tamper-evident chain hash.
+
+        The chain is global (one link per row in id order). Imported
+        provenance rows have no live hash and are skipped, so importing a case
+        does not silently break subsequent links. ``event_id`` is optional and
+        only intended for deterministic provenance markers; callers that pass
+        it own uniqueness.
+        """
+        previous_hash = None
+        # Walk backwards until the last truly chained event. Imported rows and
+        # legacy pre-chain rows (event_hash IS NULL) are not valid links.
+        for candidate_id, candidate_hash in self.session.execute(
+            select(AuditEvent.event_id, AuditEvent.event_hash)
+            .where(AuditEvent.event_hash.is_not(None))
+            .order_by(AuditEvent.id.desc())
+        ):
+            if str(candidate_id or "").startswith(IMPORTED_EVENT_ID_PREFIX):
+                continue
+            previous_hash = candidate_hash
+            break
         event = AuditEvent(
-            event_id=self._generate_event_id(),
+            event_id=event_id or self._generate_event_id(),
             case_id=case_id,
             user_id=user.id if user else None,
             event_type=event_type,
@@ -65,24 +122,14 @@ class AuditService:
         )
         self.session.add(event)
         self.session.flush()
-        canonical = json.dumps(
-            {
-                "event_id": event.event_id,
-                "case_id": event.case_id,
-                "user_id": event.user_id,
-                "event_type": event.event_type,
-                "action": event.action,
-                "result": event.result,
-                "target_type": event.target_type,
-                "target_id": event.target_id,
-                "details_json": event.details_json,
-                "error_message": event.error_message,
-                "timestamp": event.timestamp.isoformat() if event.timestamp else None,
-                "previous_hash": event.previous_hash,
-            },
-            sort_keys=True,
-            ensure_ascii=False,
-        )
+        # A server_default timestamp is filled by the database on INSERT. If a
+        # driver does not eager-fetch it, set a deterministic naive-UTC value
+        # (matching SQLite func.now()) before hashing; otherwise verification
+        # would recompute a different digest later.
+        if event.timestamp is None:
+            event.timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
+            self.session.flush()
+        canonical = _audit_canonical_json(event)
         event.event_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         self.session.flush()
         return event
@@ -234,16 +281,32 @@ class AuditService:
             details={"status": status},
         )
 
-    def log_report_generate(self, user: User, case_id: int, report_id: int, format: str) -> AuditEvent:
+    def log_report_generate(
+        self,
+        user: User,
+        case_id: int,
+        report_id: int,
+        format: str,
+        content_hash: str | None = None,
+        *,
+        result: str = "success",
+        error_message: str | None = None,
+    ) -> AuditEvent:
+        """Audit report generation, including its recorded content hash.
+
+        ``log_report_generate`` is currently not called by ReportService; the
+        optional hash lets the reports owner record the digest when wiring it.
+        """
         return self.log_event(
             event_type="report",
             action="generate",
-            result="success",
+            result=result,
             user=user,
             case_id=case_id,
             target_type="report",
             target_id=report_id,
-            details={"format": format},
+            details={"format": format, "content_hash": content_hash},
+            error_message=error_message,
         )
 
     def record_custody_event(
@@ -348,60 +411,66 @@ class AuditService:
         ]
 
     def verify_chain(self, case_id: int | None = None) -> dict[str, Any]:
-        """Verify the best-effort audit hash chain without modifying records."""
-        import hashlib
-        import json
+        """Verify the global best-effort hash chain without modifying records.
 
-        if case_id is not None:
-            first_case_event = self.session.execute(
-                select(AuditEvent.id).where(AuditEvent.case_id == case_id).order_by(AuditEvent.id).limit(1)
-            ).scalar_one_or_none()
-            if first_case_event is not None:
-                previous_hash = self.session.execute(
-                    select(AuditEvent.event_hash).where(AuditEvent.id < first_case_event).order_by(AuditEvent.id.desc()).limit(1)
-                ).scalar_one_or_none()
-            else:
-                previous_hash = None
-            stmt = select(AuditEvent).where(AuditEvent.case_id == case_id).order_by(AuditEvent.id)
-        else:
-            previous_hash = None
-            stmt = select(AuditEvent).order_by(AuditEvent.id)
-        events = list(self.session.execute(stmt).scalars().all())
+        The chain is global, so a case-scoped request still walks every row in
+        id order; verifying only that case's rows in isolation is incorrect
+        because unrelated events occupy links between them. ``event_count``
+        counts only verified events in the requested scope, while
+        ``global_event_count`` reports the whole chain.
+
+        Imported historical rows (no live hash) and legacy pre-chain rows are
+        reported separately as unverifiable instead of being treated as broken
+        links or silently used as chain anchors.
+        """
+        events = list(self.session.execute(select(AuditEvent).order_by(AuditEvent.id)).scalars().all())
+        previous_hash: str | None = None
+        chain_started = False
         intact = True
-        first_failure_id = None
+        first_failure_id: int | None = None
+        verified_global = 0
+        verified_scoped = 0
+        imported_global = 0
+        imported_scoped = 0
+        legacy_unhashed = 0
+
         for event in events:
-            if event.previous_hash != previous_hash:
+            in_scope = case_id is None or event.case_id == case_id
+            if is_imported_history_event(event):
+                imported_global += 1
+                if in_scope:
+                    imported_scoped += 1
+                continue
+            if not event.event_hash:
+                # Rows before migration 013 were never hashed: honestly report
+                # them as unverifiable. Clearing a hash after the chain began
+                # is a break, not a legacy row.
+                if not chain_started and event.previous_hash is None:
+                    legacy_unhashed += 1
+                    continue
                 intact = False
                 first_failure_id = event.id
                 break
-            canonical = json.dumps(
-                {
-                    "event_id": event.event_id,
-                    "case_id": event.case_id,
-                    "user_id": event.user_id,
-                    "event_type": event.event_type,
-                    "action": event.action,
-                    "result": event.result,
-                    "target_type": event.target_type,
-                    "target_id": event.target_id,
-                    "details_json": event.details_json,
-                    "error_message": event.error_message,
-                    "timestamp": event.timestamp.isoformat() if event.timestamp else None,
-                    "previous_hash": event.previous_hash,
-                },
-                sort_keys=True,
-                ensure_ascii=False,
-            )
-            expected = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-            if event.event_hash != expected:
+            expected = hashlib.sha256(_audit_canonical_json(event).encode("utf-8")).hexdigest()
+            if event.previous_hash != previous_hash or event.event_hash != expected:
                 intact = False
                 first_failure_id = event.id
                 break
             previous_hash = event.event_hash
+            chain_started = True
+            verified_global += 1
+            if in_scope:
+                verified_scoped += 1
+
         return {
             "intact": intact,
-            "event_count": len(events),
+            "event_count": verified_scoped if case_id is not None else verified_global,
+            "global_event_count": verified_global,
+            "scope_case_id": case_id,
             "first_failure_id": first_failure_id,
+            "chain_scope": "global",
+            "imported_history_count": imported_scoped if case_id is not None else imported_global,
+            "unhashed_legacy_count": legacy_unhashed,
         }
 
     def export_case_custody(self, case_id: int) -> list[dict[str, Any]]:

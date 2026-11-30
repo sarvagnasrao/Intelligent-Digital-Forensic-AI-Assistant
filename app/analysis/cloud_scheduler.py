@@ -7,6 +7,7 @@ from typing import Any
 from app.config import get_config
 
 
+_MAX_RETRY_AFTER_SECONDS = 3600
 _GLOBAL_SEMAPHORE: asyncio.Semaphore | None = None
 _GLOBAL_LIMIT = 0
 
@@ -27,10 +28,11 @@ _PACE_LOCKS: dict[str, asyncio.Lock] = {}
 async def pace_request(provider_key: str = "default") -> None:
     """Proactive pacing scoped to one configured provider connection.
 
-    A single global timestamp paced all providers together; per-connection
-    state lets independent providers use their own budget while still enforcing
-    a strict interval inside each provider. The per-key lock makes the
-    read-wait-update sequence atomic.
+    Per-connection state lets independent providers use their own budget while
+    still enforcing a strict interval inside each provider. The per-key lock
+    makes the read-wait-update sequence atomic. Per-connection RPM overrides
+    are keyed by connection id in config, so both the scheduler key
+    (``cloud:<connection_id>``) and the bare connection id are accepted.
     """
     import time
 
@@ -38,7 +40,15 @@ async def pace_request(provider_key: str = "default") -> None:
     try:
         rpm = int(getattr(config.analysis, "cloud_requests_per_minute", 0) or 0)
         overrides = getattr(config.analysis, "cloud_provider_rpm", {}) or {}
-        rpm = int(overrides.get(provider_key) or rpm)
+        if not isinstance(overrides, dict):
+            overrides = {}
+        connection_id = (
+            provider_key.split(":", 1)[1]
+            if provider_key.startswith("cloud:") else provider_key
+        )
+        override = overrides.get(provider_key, overrides.get(connection_id))
+        if override is not None:
+            rpm = int(override or 0)
     except (TypeError, ValueError):
         rpm = 0
     if rpm <= 0:
@@ -84,9 +94,10 @@ def backoff_delay(attempt: int, retry_after: int | None = None) -> int:
     cap = max(5, min(cap, 300))
     max_attempts = max(1, min(max_attempts, 10))
     if retry_after is not None:
-        # A provider-requested delay is honored in full; retrying early would
-        # exceed the provider's stated budget.
-        return max(2, int(retry_after))
+        # Honor a provider-requested delay, but bound it so a single malformed
+        # header cannot stall the queue indefinitely. Normal Retry-After values
+        # are seconds and are passed through unchanged.
+        return max(2, min(int(retry_after), _MAX_RETRY_AFTER_SECONDS))
     base = min(cap, 2 ** max(0, min(attempt, max_attempts)))
     jitter = random.randint(0, min(base // 2, 5))
     return max(2, min(base + jitter, cap))

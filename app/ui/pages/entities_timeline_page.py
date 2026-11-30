@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import math
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -44,7 +44,6 @@ from PySide6.QtWidgets import (
 )
 
 from app.analysis.models import AnalysisJobStatus, RelationshipStatus
-from app.analysis.geo import extract_coordinates
 from app.artifacts.models import EntityType
 from app.ui.base import CaseContext, ResponsivePage
 from app.ui.cloud_evidence_panel import CloudEvidencePanel
@@ -273,6 +272,9 @@ class _GeoMapCanvas(QGraphicsView):
 
 class EntitiesTimelinePage(ResponsivePage):
     """Entities, relationships, timeline and the analysis queue."""
+
+    geo_evidence_requested = Signal(int)  # Evidence primary key of the selected point
+    geo_artifact_requested = Signal(int)  # Artifact primary key of the selected point
 
     def __init__(self, parent: QWidget | None = None):
         self.case_context: CaseContext | None = None
@@ -709,6 +711,27 @@ class EntitiesTimelinePage(ResponsivePage):
         layout.addWidget(button)
         self.geo_summary = _muted("Scan the current case to inspect coordinates.")
         layout.addWidget(self.geo_summary)
+        self.geo_map_status = _muted("Offline map assets: not checked yet.")
+        self.geo_map_status.setWordWrap(True)
+        layout.addWidget(self.geo_map_status)
+        self.geoip_status = _muted("GeoIP: not checked yet.")
+        self.geoip_status.setWordWrap(True)
+        layout.addWidget(self.geoip_status)
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(QLabel("Point kind"))
+        self.geo_kind_filter = QComboBox()
+        for label, key in (
+            ("All kinds", "all"),
+            ("Exact GPS/EXIF", "exact"),
+            ("Text-reported", "text"),
+            ("Approximate IP", "ip_approx"),
+        ):
+            self.geo_kind_filter.addItem(label, key)
+        self.geo_kind_filter.setToolTip("Filter both the map and the table by how the point was obtained.")
+        self.geo_kind_filter.currentIndexChanged.connect(self._apply_geo_filter)
+        filter_row.addWidget(self.geo_kind_filter)
+        filter_row.addStretch(1)
+        layout.addLayout(filter_row)
         self.geo_map = _GeoMapCanvas()
         layout.addWidget(self.geo_map, 1)
         layout.addWidget(_muted(
@@ -729,6 +752,23 @@ class EntitiesTimelinePage(ResponsivePage):
         self.geo_source.setMaximumHeight(150)
         self.geo_source.setPlaceholderText("Select a coordinate to inspect its source.")
         layout.addWidget(self.geo_source)
+        self.geo_open_evidence_btn = QPushButton("Open source evidence")
+        self.geo_open_evidence_btn.setEnabled(False)
+        self.geo_open_evidence_btn.setToolTip(
+            "Open the Evidence page and select the evidence behind the selected point."
+        )
+        self.geo_open_evidence_btn.clicked.connect(self._open_geo_evidence)
+        nav_row = QHBoxLayout()
+        nav_row.addWidget(self.geo_open_evidence_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.geo_open_artifact_btn = QPushButton("Open source artifact")
+        self.geo_open_artifact_btn.setEnabled(False)
+        self.geo_open_artifact_btn.setToolTip(
+            "Open Artifacts & Search and select the artifact that produced the selected point."
+        )
+        self.geo_open_artifact_btn.clicked.connect(self._open_geo_artifact)
+        nav_row.addWidget(self.geo_open_artifact_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        nav_row.addStretch(1)
+        layout.addLayout(nav_row)
         return tab
 
     def _build_queue_tab(self) -> QWidget:
@@ -813,6 +853,9 @@ class EntitiesTimelinePage(ResponsivePage):
         self.case_context = context
         self.cloud_panel.set_case(context.case_id or None)
         self._geo_rows = []
+        self._geo_evidence_pks = []
+        self._geo_artifact_pks = []
+        self._geo_visible_rows = []
         self.geo_model.removeRows(0, self.geo_model.rowCount())
         self.geo_source.clear()
         self.geo_map.set_points([])
@@ -835,13 +878,17 @@ class EntitiesTimelinePage(ResponsivePage):
 
         self._geo_rows = []
         self._geo_points = []
+        self._geo_evidence_pks = []
+        self._geo_artifact_pks = []
+        self._geo_visible_rows = []
         self.geo_model.removeRows(0, self.geo_model.rowCount())
         self.geo_source.clear()
         try:
             rows = self.analysis_service.session.execute(
                 select(
-                    Artifact.artifact_id, Artifact.name, Artifact.source_path,
-                    Evidence.evidence_id, func.substr(Artifact.content_text, 1, GEO_TEXT_LIMIT),
+                    Artifact.id, Artifact.artifact_id, Artifact.name, Artifact.source_path,
+                    Evidence.id, Evidence.evidence_id,
+                    func.substr(Artifact.content_text, 1, GEO_TEXT_LIMIT),
                 )
                 .join(Evidence, Artifact.evidence_id == Evidence.id)
                 .where(
@@ -859,76 +906,92 @@ class EntitiesTimelinePage(ResponsivePage):
         truncated_artifacts = len(rows) > GEO_ARTIFACT_LIMIT
         capped = False
         counts = {"exact": 0, "text": 0, "ip_approx": 0}
-        from app.analysis.geo import extract_exif_gps, extract_public_ips, lookup_ip_geo
+        from app.analysis.geo import (
+            describe_map_status,
+            discover_map_assets,
+            extract_public_ips,
+            geoip_availability,
+            lookup_ip_geo_detailed,
+            parse_exif_gps,
+            parse_text_coordinates,
+        )
         from app.config import get_config
-        geoip_db = getattr(get_config().analysis, "geoip_db_path", "")
+        config = get_config()
+        geoip_db = getattr(config.analysis, "geoip_db_path", "") or ""
+        availability = geoip_availability(geoip_db or None)
+        dated = f" (database {availability.database_date})" if availability.database_date else ""
+        self.geoip_status.setText(availability.describe() + dated)
 
-        def add_geo_row(lat, lon, kind, artifact_id, name, path, evidence_id,
-                        start, end, quote, label) -> bool:
+        def add_geo_row(artifact_pk, artifact_id, name, path, evidence_pk,
+                        evidence_id, start, end, quote, kind, lat, lon, label) -> bool:
             if len(self._geo_rows) >= GEO_RESULT_LIMIT:
                 return False
             self._geo_rows.append(
                 (artifact_id, name, path, evidence_id, start, end, quote, kind, lat, lon)
             )
+            self._geo_artifact_pks.append(artifact_pk)
+            self._geo_evidence_pks.append(evidence_pk)
             self._geo_points.append((lat, lon, kind, label))
-            self.geo_model.appendRow([
-                QStandardItem(str(lat)), QStandardItem(str(lon)), QStandardItem(kind),
-                QStandardItem(f"{name} ({artifact_id})"), QStandardItem(str(evidence_id)),
-            ])
             counts[kind] = counts.get(kind, 0) + 1
             return True
 
-        for artifact_id, name, path, evidence_id, text in rows[:GEO_ARTIFACT_LIMIT]:
-            # EXIF GPS is recorded exactly by the device; geo.py returns a
-            # (lat, lon, kind) triple for every point.
-            for lat, lon, kind in extract_exif_gps(text or ""):
+        bounded = GEO_RESULT_LIMIT + 1
+        for artifact_pk, artifact_id, name, path, evidence_pk, evidence_id, text in rows[:GEO_ARTIFACT_LIMIT]:
+            text = text or ""
+            # Device-recorded GPS: exact provenance from the structured section.
+            for point in parse_exif_gps(text, limit=bounded):
                 if not add_geo_row(
-                    lat, lon, kind, artifact_id, name, path, evidence_id, 0, 0, "",
-                    f"{name} ({artifact_id}) - EXIF GPS ({kind})",
+                    artifact_pk, artifact_id, name, path, evidence_pk, evidence_id,
+                    point.start, point.end, point.quote, point.kind,
+                    point.latitude, point.longitude,
+                    f"{name} ({artifact_id}) - {point.detail or 'EXIF GPS'}",
                 ):
                     capped = True
                     break
             if capped:
                 break
-            # Approximate IP geolocation via the configured local GeoIP DB only.
-            for ip in extract_public_ips(text or ""):
-                found = lookup_ip_geo(ip, geoip_db or None)
-                if found is None:
-                    continue
-                lat, lon, label = found
-                if not add_geo_row(
-                    lat, lon, "ip_approx", artifact_id, name, path, evidence_id, 0, 0, "",
-                    f"{name} ({artifact_id}) - {ip} ({label})",
-                ):
-                    capped = True
+            # Approximate IP region: only the configured local database is read.
+            if availability.available:
+                for ip in extract_public_ips(text, limit=bounded):
+                    result = lookup_ip_geo_detailed(ip, geoip_db or None)
+                    if not result.found or result.point is None:
+                        continue
+                    point = result.point
+                    where = result.city or result.reason
+                    if not add_geo_row(
+                        artifact_pk, artifact_id, name, path, evidence_pk, evidence_id,
+                        point.start, point.end, point.quote, point.kind,
+                        point.latitude, point.longitude,
+                        f"{name} ({artifact_id}) - {ip} ({where})",
+                    ):
+                        capped = True
+                        break
+                if capped:
                     break
-            if capped:
-                break
-            for lat, lon, start, end, quote in extract_coordinates(
-                text or "", GEO_RESULT_LIMIT + 1
-            ):
-                if len(text or "") == GEO_TEXT_LIMIT and end == GEO_TEXT_LIMIT:
+            for point in parse_text_coordinates(text, limit=bounded):
+                if len(text) == GEO_TEXT_LIMIT and point.end >= GEO_TEXT_LIMIT:
                     continue  # The coordinate may continue beyond the bounded text.
                 if not add_geo_row(
-                    lat, lon, "text", artifact_id, name, path, evidence_id,
-                    start, end, quote, f"{name} ({artifact_id})",
+                    artifact_pk, artifact_id, name, path, evidence_pk, evidence_id,
+                    point.start, point.end, point.quote, point.kind,
+                    point.latitude, point.longitude,
+                    f"{name} ({artifact_id}) - {point.detail or 'labelled text'}",
                 ):
                     capped = True
                     break
             if capped:
                 break
-        # Try to load a configured local basemap; fall back to graticule.
+        # Local-only basemap discovery. No glob guesswork, tile or HTTP request.
+        map_dir = getattr(config.analysis, "offline_map_dir", "") or ""
         try:
-            from app.config import get_config
-            map_dir = getattr(get_config().analysis, "offline_map_dir", "") or ""
-            from pathlib import Path
-            if map_dir:
-                candidates = list(Path(map_dir).glob("*.png")) + list(Path(map_dir).glob("*.jpg"))
-                if candidates and not self.geo_map.load_basemap(str(candidates[0])):
-                    pass
-        except Exception:
-            pass
-        self.geo_map.set_points(self._geo_points)
+            assets = discover_map_assets(map_dir or None)
+            loaded = False
+            if assets.selected is not None:
+                loaded = bool(self.geo_map.load_basemap(assets.selected.path))
+            self.geo_map_status.setText(describe_map_status(assets, loaded))
+        except Exception as exc:  # noqa: BLE001 - never imply a basemap loaded
+            self.geo_map_status.setText(f"Offline map assets could not be inspected: {exc}")
+        self._apply_geo_filter()
         self.geo_summary.setText(
             f"{counts['exact']:,} exact GPS, {counts['text']:,} text-reported coordinate "
             f"and {counts['ip_approx']:,} approximate IP region point(s) found. "
@@ -938,12 +1001,76 @@ class EntitiesTimelinePage(ResponsivePage):
             + (" Result limit reached; additional points were not shown." if capped else "")
         )
 
-    def _on_geo_selected(self, *_args) -> None:
-        indexes = self.geo_table.selectionModel().selectedRows()
-        if not indexes or not 0 <= indexes[0].row() < len(self._geo_rows):
-            self.geo_source.clear()
+    def _apply_geo_filter(self) -> None:
+        """Repopulate the geo table and map from the selected point kind."""
+        if not hasattr(self, "geo_model") or not hasattr(self, "geo_kind_filter"):
             return
-        artifact_id, name, path, evidence_id, start, end, quote, kind, lat, lon = self._geo_rows[indexes[0].row()]
+        kind = self.geo_kind_filter.currentData() or "all"
+        from app.analysis.geo import filter_geo_points
+
+        rows = getattr(self, "_geo_rows", [])
+        points = getattr(self, "_geo_points", [])
+        pks = getattr(self, "_geo_evidence_pks", [])
+        artifact_pks = getattr(self, "_geo_artifact_pks", [])
+        self.geo_model.removeRows(0, self.geo_model.rowCount())
+        self._geo_visible_rows = []
+        visible_points = []
+        # The service is the single filtering authority; it preserves input
+        # order and drops malformed/out-of-range points. Walk a cursor through
+        # the original rows so each returned point keeps its evidence/artifact.
+        filtered = filter_geo_points(
+            [(row[8], row[9], row[7]) for row in rows],
+            kinds=None if kind == "all" else (kind,),
+            limit=GEO_RESULT_LIMIT,
+        )
+        cursor = 0
+        for point in filtered:
+            while cursor < len(rows) and (
+                float(rows[cursor][8]), float(rows[cursor][9]), rows[cursor][7]
+            ) != (point.latitude, point.longitude, point.kind):
+                cursor += 1
+            if cursor >= len(rows):
+                break
+            index = cursor
+            cursor += 1
+            self._geo_visible_rows.append(index)
+            visible_points.append(
+                points[index] if index < len(points)
+                else (point.latitude, point.longitude, point.kind, "")
+            )
+            item = QStandardItem(str(rows[index][4]))
+            if index < len(pks):
+                item.setData(pks[index], Qt.ItemDataRole.UserRole)
+            artifact_cell = QStandardItem(f"{rows[index][1]} ({rows[index][0]})")
+            if index < len(artifact_pks):
+                artifact_cell.setData(artifact_pks[index], Qt.ItemDataRole.UserRole)
+            self.geo_model.appendRow([
+                QStandardItem(str(rows[index][8])), QStandardItem(str(rows[index][9])),
+                QStandardItem(rows[index][7]), artifact_cell, item,
+            ])
+        self.geo_map.set_points(visible_points)
+        self.geo_source.clear()
+        self.geo_open_evidence_btn.setEnabled(False)
+        self.geo_open_artifact_btn.setEnabled(False)
+
+    def _selected_geo_index(self) -> int | None:
+        indexes = self.geo_table.selectionModel().selectedRows()
+        if not indexes:
+            return None
+        row = indexes[0].row()
+        visible = getattr(self, "_geo_visible_rows", [])
+        if not 0 <= row < len(visible):
+            return None
+        return visible[row]
+
+    def _on_geo_selected(self, *_args) -> None:
+        index = self._selected_geo_index()
+        if index is None or index >= len(self._geo_rows):
+            self.geo_source.clear()
+            self.geo_open_evidence_btn.setEnabled(False)
+            self.geo_open_artifact_btn.setEnabled(False)
+            return
+        artifact_id, name, path, evidence_id, start, end, quote, kind, lat, lon = self._geo_rows[index]
         offset_note = (
             f"Extracted-text character offsets: {start}–{end} (zero-based, end exclusive)\n"
             if kind == "text" else "Source: structured EXIF/IP record (no text offsets)\n"
@@ -957,6 +1084,28 @@ class EntitiesTimelinePage(ResponsivePage):
             + f"Source text: {quote or 'not applicable'}\n"
             "Verify against the original artifact. Geographic points are leads, not proof of location."
         )
+        self.geo_open_evidence_btn.setEnabled(
+            index < len(getattr(self, "_geo_evidence_pks", []))
+            and self._geo_evidence_pks[index] is not None
+        )
+        self.geo_open_artifact_btn.setEnabled(
+            index < len(getattr(self, "_geo_artifact_pks", []))
+            and self._geo_artifact_pks[index] is not None
+        )
+
+    def _open_geo_evidence(self, *_args) -> None:
+        index = self._selected_geo_index()
+        pks = getattr(self, "_geo_evidence_pks", [])
+        if index is None or index >= len(pks) or pks[index] is None:
+            return
+        self.geo_evidence_requested.emit(int(pks[index]))
+
+    def _open_geo_artifact(self, *_args) -> None:
+        index = self._selected_geo_index()
+        pks = getattr(self, "_geo_artifact_pks", [])
+        if index is None or index >= len(pks) or pks[index] is None:
+            return
+        self.geo_artifact_requested.emit(int(pks[index]))
 
     def refresh(self) -> None:
         if self.analysis_service is None or self.case_context is None:
@@ -1359,8 +1508,6 @@ class EntitiesTimelinePage(ResponsivePage):
             return
 
         details = _loads(relationship.details_json)
-        artifact_ids = _loads(relationship.artifact_ids_json) or []
-        evidence_ids = _loads(relationship.evidence_ids_json) or []
         kind = relationship.kind.value
 
         if kind == "duplicate_content":
@@ -1389,15 +1536,44 @@ class EntitiesTimelinePage(ResponsivePage):
                 )
             )
 
-        names = self._artifact_labels(artifact_ids)
-        if kind == "related_artifacts":
-            lines = [f"Artifacts in this link ({len(artifact_ids)}):"]
-        else:
-            lines = [f"Supporting artifacts ({len(artifact_ids)}):"]
-        if names:
-            lines.extend(f"  • {name}" for name in names)
-        else:
-            lines.append("  (the artifacts are no longer in this case)")
+        # Authoritative links come from the normalized support table. The JSON
+        # provenance blobs are no longer parsed to guess source artifacts.
+        support_rows: list[dict] = []
+        if self.analysis_service is not None and self.case_context is not None:
+            try:
+                from app.analysis.relationships import support_for_relationship
+                support_rows = support_for_relationship(
+                    self.analysis_service.session,
+                    self.case_context.case_id,
+                    relationship.id,
+                )
+            except Exception:  # noqa: BLE001 - show an honest empty state
+                support_rows = []
+        heading = (
+            "Artifacts in this link" if kind == "related_artifacts"
+            else "Authoritative support links"
+        )
+        lines = [f"{heading} ({len(support_rows)}):"]
+        if not support_rows:
+            lines.append("  No normalized support rows recorded for this relationship.")
+        for support in support_rows:
+            if support.get("source_type") == "artifact":
+                label = (
+                    support.get("artifact_name") or support.get("artifact_guid")
+                    or f"artifact id {support.get('artifact_id')}"
+                )
+                evidence = (
+                    support.get("evidence_ref") or support.get("evidence_name") or "—"
+                )
+                lines.append(f"  • Artifact: {label}; evidence: {evidence}")
+                if support.get("source_path"):
+                    lines.append(f"      path: {support['source_path']}")
+            else:
+                label = (
+                    support.get("evidence_name") or support.get("evidence_ref")
+                    or f"evidence id {support.get('evidence_id')}"
+                )
+                lines.append(f"  • Evidence: {label}")
         if kind == "related_artifacts" and details.get("shared"):
             lines.append("")
             lines.append("Shared identifiers:")
@@ -1418,12 +1594,6 @@ class EntitiesTimelinePage(ResponsivePage):
                     if not item.get("excerpts"):
                         lines.append("    Source excerpts unavailable; inspect artifacts directly.")
             lines.append("Counts reflect extracted mentions, not independent sources or identity.")
-        lines.append("")
-        lines.append("Evidence sources:")
-        evidence_labels = self._evidence_labels(evidence_ids)
-        lines.extend(f"  • {label}" for label in evidence_labels)
-        if not evidence_labels:
-            lines.append("  No evidence sources recorded.")
         if details.get("paths"):
             lines.append("")
             lines.append("Copies:")

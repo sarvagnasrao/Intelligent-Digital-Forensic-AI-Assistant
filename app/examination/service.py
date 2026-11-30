@@ -41,7 +41,10 @@ def extraction_coverage(rows: list[dict]) -> dict[str, int]:
     }
     for row in rows:
         counts["total"] += 1
-        if row.get("deleted"):
+        if row.get("deleted") or row.get("extraction_status") == "metadata_only_deleted":
+            # Deleted entries are metadata-only by policy. Some worker versions
+            # report only the status without a separate ``deleted`` flag; do
+            # not let those rows hide in the generic "no text" bucket.
             counts["deleted"] += 1
         elif row.get("extraction_status") == "partial":
             counts["partial"] += 1
@@ -145,10 +148,12 @@ class ExaminationService:
     def mark_interrupted_jobs(self) -> int:
         """Mark jobs left running by a previous session as interrupted.
 
-        Nothing keeps running after the GUI exits, so a job whose status is
-        still ``RUNNING`` at startup belongs to a process that is gone. Leaving
-        it as running would block retries and keep the progress bar frozen
-        forever. The job is not failed: the investigator can start it again.
+        The GUI no longer tracks a job that is still ``RUNNING`` at startup, so
+        its progress and cancel controls are gone even though the separate
+        worker process may still be scanning (or waiting at a pause point).
+        Leave the row running and retries stay blocked and the progress bar
+        frozen. Close it out and release any stale worker scan. The job is not
+        failed: the investigator can start it again.
         """
         stmt = select(ExaminationJob).where(ExaminationJob.status == JobStatus.RUNNING)
         jobs = list(self.session.execute(stmt).scalars().all())
@@ -162,6 +167,20 @@ class ExaminationService:
                 "IDFA closed while this job was running. Start it again to retry."
             )
             job.completed_at = now
+
+        # The worker is a separate process that serialises every scan behind a
+        # single lock. A scan left PAUSED (or still running) by the old GUI
+        # keeps that lock forever, so a retry of these jobs -- or any other
+        # examination -- would wait indefinitely. Recovery must release the
+        # worker too. Ignore failures: the worker may not be running yet, or
+        # the scan may have already finished and cleared its control state.
+        for job in jobs:
+            with suppress(Exception):
+                httpx.post(
+                    f"{self.config.worker.url}/examine/{job.job_id}/cancel",
+                    headers=worker_headers(),
+                    timeout=2.0,
+                )
         self.session.flush()
         return len(jobs)
 
@@ -379,23 +398,6 @@ class ExaminationService:
             job.status = JobStatus.COMPLETED
             job.completed_at = datetime.now(UTC)
             job.progress_percent = 100
-            # Correlate newly available evidence with remembered case information.
-            try:
-                from app.ai.models import CaseMemory
-                from app.analysis.case_memory_correlation import correlate_memory
-                from sqlalchemy import select
-
-                memories = self.session.scalars(
-                    select(CaseMemory).where(
-                        CaseMemory.case_id == job.case_id,
-                        CaseMemory.status == "active",
-                    )
-                ).all()
-                for memory in memories:
-                    correlate_memory(self.session, job.case_id, memory.id)
-                self.session.commit()
-            except Exception:
-                pass
             if created or updated:
                 job.progress_message = (
                     f"Examination completed — {created:,} new, "
@@ -423,6 +425,29 @@ class ExaminationService:
                 job.created_by, job.case_id, job.id, success=True
             )
             self.session.commit()
+
+            # Correlate newly available evidence with remembered case
+            # information. This is a best-effort follow-up, not part of the
+            # examination: run it only after the COMPLETED status and evidence
+            # transition are durable, and roll back its own failed transaction
+            # so it can never flip a finished scan back to FAILED.
+            try:
+                from app.ai.models import CaseMemory
+                from app.analysis.case_memory_correlation import correlate_memory
+                from sqlalchemy import select
+
+                memories = self.session.scalars(
+                    select(CaseMemory).where(
+                        CaseMemory.case_id == job.case_id,
+                        CaseMemory.status == "active",
+                    )
+                ).all()
+                for memory in memories:
+                    correlate_memory(self.session, job.case_id, memory.id)
+                self.session.commit()
+            except Exception:
+                self.session.rollback()
+
             # Queue the background analysis here rather than in the UI, so a
             # job started from the evidence page is analysed too. Results are
             # already durable; queue insertion is independent of the scan.
@@ -623,7 +648,9 @@ class ExaminationService:
                     "artifact_type": artifact_type,
                     "name": art_data.get("name") or "unknown",
                     "description": (
-                        f"{'Deleted' if art_data.get('deleted') else 'Allocated'} file"
+                        "Deleted file — metadata only; content not carved"
+                        if art_data.get("deleted")
+                        else "Allocated file"
                     ),
                     "source_path": art_data.get("path"),
                     "source_offset": art_data.get("inode"),
@@ -953,8 +980,11 @@ class ExaminationService:
             },
             {
                 "operation": ExaminationOperation.DELETED_RECOVERY.value,
-                "name": "Deleted File Recovery",
-                "description": "Recover deleted/unallocated files",
+                "name": "Deleted Entry Metadata",
+                "description": (
+                    "List deleted/unallocated entries with retained metadata only; "
+                    "content is not carved or recovered"
+                ),
                 "supported": True,
             },
             {

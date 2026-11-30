@@ -1390,21 +1390,21 @@ def extract_text_content(
             from .rtf_extraction import extract_rtf_text
         except ImportError:  # Direct execution as python worker/main.py
             from rtf_extraction import extract_rtf_text
-        return extract_rtf_text(file_content)
+        return extract_rtf_text(file_content, warnings=warnings)
 
     if ext == ".vcf":
         try:
             from .vcard_extraction import extract_vcard_text
         except ImportError:  # Direct execution as python worker/main.py
             from vcard_extraction import extract_vcard_text
-        return extract_vcard_text(file_content)
+        return extract_vcard_text(file_content, warnings=warnings)
 
     if ext == ".mbox":
         try:
             from .mbox_extraction import extract_mbox_text
         except ImportError:  # Direct execution as python worker/main.py
             from mbox_extraction import extract_mbox_text
-        return extract_mbox_text(file_content)
+        return extract_mbox_text(file_content, warnings=warnings)
 
     if ext == ".eml":
         try:
@@ -1480,7 +1480,7 @@ def extract_text_content(
             from .extended_extraction import extract_browser_history_sqlite
         except ImportError:
             from extended_extraction import extract_browser_history_sqlite
-        text = extract_browser_history_sqlite(file_content)
+        text = extract_browser_history_sqlite(file_content, warnings=warnings)
         if text:
             return text
     # SQLite databases - could extract schema
@@ -1544,14 +1544,12 @@ def extract_text_content(
             from .extended_extraction import parse_registry_text
         except ImportError:
             from extended_extraction import parse_registry_text
-        try:
-            text = file_content.decode("utf-8", errors="replace")
-        except Exception:
-            text = ""
-        records = parse_registry_text(text)
+        # Pass raw bytes so the parser can detect BOMs (UTF-16 exports) before
+        # any lossy decode; provenance and failures go to the job warning list.
+        records = parse_registry_text(file_content, warnings=warnings)
         if records:
             return "\n".join(f"{r['key']} | {r['name']} = {r['value']}" for r in records)
-        return text or None
+        return None
 
     # Windows event logs (native EVTX or XML exports)
     if ext == ".evtx":
@@ -1570,14 +1568,16 @@ def extract_text_content(
             from .extended_extraction import parse_event_log_xml
         except ImportError:
             from extended_extraction import parse_event_log_xml
-        try:
-            text = file_content.decode("utf-8", errors="replace")
-        except Exception:
-            text = ""
-        events = parse_event_log_xml(text)
+        import codecs
+
+        if file_content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            event_text = file_content.decode("utf-16", errors="replace")
+        else:
+            event_text = file_content.decode("utf-8-sig", errors="replace")
+        events = parse_event_log_xml(event_text, warnings=warnings)
         if events:
             return "\n".join(f"[Event] {e['system']} | {e['data']}" for e in events)
-        return text or None
+        return None
 
     # Audio/video metadata (real mutagen parsing via temp file)
     if ext in (".mp3", ".mp4", ".wav", ".avi", ".mkv", ".mov", ".flac", ".ogg"):
@@ -1585,12 +1585,18 @@ def extract_text_content(
             from .extended_extraction import extract_audio_video_metadata
         except ImportError:
             from extended_extraction import extract_audio_video_metadata
-        result = extract_audio_video_metadata(file_content, ext)
+        result = extract_audio_video_metadata(file_content, ext, warnings=warnings)
         if result is None or not result.get("available"):
             if warnings is not None:
                 warnings.append((result or {}).get("reason", "audio/video metadata unavailable"))
             return None
-        lines = [f"[{result.get('parser', 'media')} metadata]"]
+        parser = f"{result.get('parser', 'media')} {result.get('parser_version', '')}".strip()
+        lines = [f"[{parser} metadata; {result.get('content_kind', 'metadata-only')}]"]
+        if result.get("source_offsets"):
+            lines.append(f"source_offsets: {result['source_offsets']}")
+        for error in result.get("errors") or []:
+            if warnings is not None:
+                warnings.append(str(error))
         for key, value in (result.get("tags") or {}).items():
             lines.append(f"{key}: {value}")
         for key, value in (result.get("info") or {}).items():
@@ -1604,9 +1610,15 @@ def extract_text_content(
         except ImportError:
             from extended_extraction import extract_exif_metadata, extract_ocr_text
         lines = []
-        metadata = extract_exif_metadata(file_content)
+        metadata = extract_exif_metadata(file_content, warnings=warnings)
         if metadata and metadata.get("available"):
-            lines.append("[EXIF metadata]")
+            parser = f"{metadata.get('parser', 'exif')} {metadata.get('parser_version', '')}".strip()
+            lines.append(f"[{parser} EXIF metadata; {metadata.get('content_kind', 'metadata-only')}]")
+            if metadata.get("source_offsets"):
+                lines.append(f"source_offsets: {metadata['source_offsets']}")
+            for error in metadata.get("errors") or []:
+                if warnings is not None:
+                    warnings.append(str(error))
             for key, value in (metadata.get("tags") or {}).items():
                 lines.append(f"{key}: {value}")
             gps = metadata.get("gps")
@@ -1614,7 +1626,7 @@ def extract_text_content(
                 lines.append("[GPS]")
                 for key, value in gps.items():
                     lines.append(f"{key}: {value}")
-        ocr = extract_ocr_text(file_content)
+        ocr = extract_ocr_text(file_content, warnings=warnings)
         if ocr and ocr.get("available") and (ocr.get("text") or "").strip():
             lines.append("[OCR text]")
             lines.append(ocr["text"].strip())
@@ -3401,6 +3413,29 @@ Additional grounding requirements:
                         "cited passage; treat those claims as unverified."
                     )
                     answer += "\n\nWarning: " + citation_warning
+                # Literal quote verification against the exact passages that
+                # were included in the prompt (not the untruncated source).
+                included_passages = {
+                    str(number): str(item.get("content_text") or "")
+                    for number, item in enumerate(included, 1)
+                    if isinstance(item, dict) and item.get("content_text")
+                }
+                if included_passages:
+                    from app.ai.case_briefing import validate_answer_quotes
+
+                    quote_check = validate_answer_quotes(
+                        str(answer), included_passages, min_chars=8
+                    )
+                    if quote_check.unverified:
+                        quote_warning = (
+                            f"{len(quote_check.unverified)} quoted span(s) were not found "
+                            "verbatim in the supplied passages; treat them as unverified."
+                        )
+                        citation_warning = (
+                            (citation_warning + " " + quote_warning)
+                            if citation_warning else quote_warning
+                        )
+                        answer += "\n\nWarning: " + quote_warning
             if context_warning and not re.search(
                 r"insufficient|cannot|unable|unverified|not (?:confirmed|proven)|may |might |appears",
                 answer,

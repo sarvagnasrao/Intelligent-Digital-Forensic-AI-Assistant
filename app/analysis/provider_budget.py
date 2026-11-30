@@ -1,9 +1,12 @@
 """Cross-process provider request-slot coordination via shared SQLite.
 
-Both the desktop GUI and the FastAPI worker reserve slots in the same
-application database, so their combined in-flight provider requests cannot
-exceed the configured budget. Reservations are atomic (BEGIN IMMEDIATE) and
-expire automatically after a crash.
+The FastAPI worker is the single authoritative reservation point for each
+provider request: ``with_lease()`` acquires a slot before transmission and
+cancels the request when the lease is no longer healthy. The desktop only
+applies process-local concurrency and pacing (``cloud_scheduler``); it never
+reserves a slot here. One provider request therefore consumes exactly one
+cross-process lease and is never double-counted. Reservations are atomic
+(BEGIN IMMEDIATE) and expire automatically after a crash.
 """
 from __future__ import annotations
 
@@ -224,9 +227,9 @@ async def provider_slot(
         # Start lease renewal background task.
         async def _renew():
             # A single transient SQLite failure must not silently stop renewal.
-            # Retry a bounded number of times, then mark the shared lease
-            # unhealthy so the owning request stops instead of transmitting
-            # under an expired or unverified reservation.
+            # Lost ownership, expiry or a missing table is decisive immediately:
+            # a request must not keep transmitting under a stale lease. Only
+            # repeated failures where ownership is still intact are tolerated.
             failures = 0
             while True:
                 await asyncio.sleep(max(1, _RESERVATION_TTL_SECONDS // 3))
@@ -238,21 +241,20 @@ async def provider_slot(
                     failures = 0
                     continue
                 failures += 1
-                if failures < 3:
-                    continue
                 try:
                     table_ok = await asyncio.to_thread(_table_exists)
                     owns_lease = await asyncio.to_thread(lease_exists, owner)
                 except Exception:  # noqa: BLE001 - reported via lease health
                     table_ok, owns_lease = False, False
                 if not table_ok:
-                    reason = "shared provider reservation database is unavailable"
-                elif not owns_lease:
-                    reason = "provider reservation ownership was lost or expired"
-                else:
-                    reason = "provider reservation lease renewal repeatedly failed"
-                health.mark_unhealthy(reason)
-                return
+                    health.mark_unhealthy("shared provider reservation database is unavailable")
+                    return
+                if not owns_lease:
+                    health.mark_unhealthy("provider reservation ownership was lost or expired")
+                    return
+                if failures >= 3:
+                    health.mark_unhealthy("provider reservation lease renewal repeatedly failed")
+                    return
 
         renew_task = asyncio.ensure_future(_renew())
         yield owner

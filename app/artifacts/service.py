@@ -267,17 +267,50 @@ def make_snippet(source: str | None, terms: list[str], *, width: int = SNIPPET_W
     return snippet
 
 
+_LINE_ORIENTED_TYPES = frozenset({
+    "log_entry", "email", "chat_message", "sms", "call_log",
+    "browser_history", "browser_download",
+})
+
+
+def _preferred_split(window: str, size: int, format_hint: str | None) -> int:
+    """Index just after the best semantic boundary inside ``window``.
+
+    Line-oriented forensic artifacts (logs, mail, chat, SMS, call logs and
+    browser records) break on newlines so a passage never starts halfway
+    through a record. Other text prefers a paragraph break, then a sentence,
+    then a word. Returning -1 means no good boundary was found and the caller
+    keeps the hard character window.
+    """
+    floor = size // 2
+    if (format_hint or "").lower() in _LINE_ORIENTED_TYPES:
+        candidates = (window.rfind("\n"),)
+    else:
+        candidates = (
+            window.rfind("\n\n"),
+            window.rfind("\n"),
+            window.rfind(". "),
+            window.rfind(" "),
+        )
+    for at in candidates:
+        if at > floor:
+            return at
+    return -1
+
+
 def chunk_text(
     text_value: str,
     *,
     size: int = CHUNK_SIZE,
     overlap: int = CHUNK_OVERLAP,
+    format_hint: str | None = None,
 ) -> list[tuple[int, int, str]]:
     """Split text into ``(start, end, text)`` passages.
 
     Empty input yields no chunks. Whitespace-only passages are skipped, but
     every kept chunk keeps its original offsets so a hit can be located in the
-    file.
+    file. When ``format_hint`` names an artifact type, boundaries are chosen
+    to avoid splitting line-oriented records (see ``_preferred_split``).
     """
     if not text_value:
         return []
@@ -292,10 +325,11 @@ def chunk_text(
     length = len(text_value)
     while position < length:
         end = min(length, position + size)
-        # Prefer to break at a newline or space near the end of the window.
+        # Prefer a semantic boundary near the end of the window over a hard
+        # character cut, so a passage stays a readable, citable excerpt.
         if end < length:
             window = text_value[position:end]
-            split_at = max(window.rfind("\n"), window.rfind(". "), window.rfind(" "))
+            split_at = _preferred_split(window, size, format_hint)
             if split_at > size // 2:
                 end = position + split_at + 1
         piece = text_value[position:end].strip()
@@ -422,11 +456,13 @@ class SearchService:
         purge_artifact_rows(self.session, [artifact])
         return True
 
-    async def _get_embedding(self, text_value: str) -> list[float]:
-        """Embed one query string."""
+    async def _get_embedding(self, text_value: str, case_id: int | None = None) -> list[float]:
+        """Embed one query string, carrying case context for cloud consent."""
         from app.ai.embeddings import embed_text
 
-        return embed_text(text_value, config=self.config)
+        return embed_text(
+            text_value, config=self.config, session=self.session, case_id=case_id
+        )
 
     async def _get_embeddings(self, texts: list[str]) -> list[list[float]]:
         """Embed several strings in one call."""
@@ -522,8 +558,23 @@ class SearchService:
             rows = self.session.execute(text(sql), params).mappings().all()
         except OperationalError as exc:
             detail = str(exc.orig)
-            if "syntax error" in detail.lower() or "unterminated string" in detail.lower():
-                message = "The search syntax could not be understood. Check quotes and parentheses."
+            lowered = detail.lower()
+            # FTS5 reports malformed MATCH expressions, unknown column filters
+            # and unterminated phrases as "fts5: ..." OperationalErrors. Those
+            # are caused by the query text, not by a broken index: classify them
+            # as syntax problems instead of hiding them as "no results" or as a
+            # generic backend failure. A genuine index/schema fault keeps the
+            # separate backend message.
+            if (
+                "syntax error" in lowered
+                or "unterminated string" in lowered
+                or "malformed match" in lowered
+                or "fts5:" in lowered
+            ):
+                message = (
+                    "The search syntax could not be understood. Check quotes, "
+                    "parentheses and column filters."
+                )
             else:
                 message = "Keyword search could not access the search index."
             raise SearchError(f"{message}\nDetails: {detail}") from exc
@@ -677,7 +728,7 @@ class SearchService:
         """Search Qdrant chunk vectors and collapse hits to one row per file."""
         try:
             self._check_case_embeddings(case_id)
-            query_vector = await self._get_embedding(query)
+            query_vector = await self._get_embedding(query, case_id)
             if not query_vector:
                 if not (query or "").strip():
                     return []
@@ -859,9 +910,17 @@ class SearchService:
                 "sources": [],
                 "snippet": "",
                 "matched_fields": [],
+                "chunk_index": item.get("chunk_index"),
             })
             entry["score"] += 1.0 / (rrf_k + rank)
             entry["sources"].append("semantic")
+            # Preserve field attribution from every contributing source. A
+            # semantic-only hit used to carry an empty matched_fields list,
+            # losing the citation of which part of the file matched. Merge
+            # rather than overwrite so a keyword hit's fields survive.
+            for field in item.get("matched_fields", []):
+                if field not in entry["matched_fields"]:
+                    entry["matched_fields"].append(field)
             # A chunk index must refer to the passage displayed as the snippet.
             # Prefer the semantic passage when one is available, including for
             # files also found by keyword search.
@@ -887,8 +946,8 @@ class SearchService:
         progress_callback=None,
         rebuild: bool = False,
     ) -> dict:
-        self._index_case_id = case_id
         """Index artifact text into Qdrant as passage-level vectors."""
+        self._index_case_id = case_id
 
         def report_progress(
             message: str,
@@ -934,6 +993,15 @@ class SearchService:
             report_progress("Preparing semantic index", 0, total_artifacts)
             collection_name = f"{self.config.qdrant.collection_prefix}{case_id}"
             await self._ensure_collection(collection_name)
+            # Best-effort cleanup of points left behind by artifacts that were
+            # hard-deleted while Qdrant was offline or by an interrupted run.
+            # Reconciliation never blocks indexing when the index is unavailable.
+            try:
+                await self.reconcile_case_index(case_id)
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Qdrant reconciliation failed for case %s", case_id, exc_info=True
+                )
 
             indexed = 0
             chunk_count = 0
@@ -985,6 +1053,10 @@ class SearchService:
                             artifact.content_text or "",
                             size=chunk_size,
                             overlap=chunk_overlap,
+                            format_hint=(
+                                artifact.artifact_type.value
+                                if artifact.artifact_type else None
+                            ),
                         )
                     ):
                         chunk = ArtifactChunk(
@@ -1188,6 +1260,64 @@ class SearchService:
         except Exception as e:
             self.session.rollback()
             return {"indexed": 0, "error": str(e)}
+
+    async def reconcile_case_index(self, case_id: int) -> dict:
+        """Delete Qdrant points whose artifact no longer exists in the case.
+
+        ``purge_artifact_rows`` removes points at deletion time, but that step
+        is deliberately best-effort while Qdrant is offline. A reconciliation
+        pass lists the live artifact ids from SQLite and removes any point in
+        the case collection whose payload refers to an artifact that is no
+        longer present. Points for still-live artifacts are left untouched,
+        including artifacts currently being (re)indexed. Transaction ownership
+        stays with the caller: this method performs no database writes or
+        commits.
+        """
+        from app.evidence.models import Evidence
+
+        live_ids = {
+            str(value) for value in self.session.scalars(
+                select(Artifact.artifact_id)
+                .join(Evidence, Artifact.evidence_id == Evidence.id)
+                .where(
+                    Artifact.case_id == case_id,
+                    Evidence.case_id == case_id,
+                    Evidence.removed_at.is_(None),
+                )
+            ).all()
+        }
+        collection = f"{self.config.qdrant.collection_prefix}{case_id}"
+        stale: list[str] = []
+        offset = None
+        while True:
+            body: dict[str, Any] = {"limit": 256, "with_payload": ["artifact_id"]}
+            if offset is not None:
+                body["offset"] = offset
+            response = await self.client.post(
+                f"{self.config.qdrant.url}/collections/{collection}/points/scroll",
+                json=body,
+                timeout=30.0,
+            )
+            if response.status_code != 200:
+                return {"removed": 0, "error": f"HTTP {response.status_code}"}
+            result = (response.json() or {}).get("result") or {}
+            points = result.get("points") or []
+            for point in points:
+                payload = point.get("payload") or {}
+                artifact_id = payload.get("artifact_id")
+                if artifact_id is not None and str(artifact_id) not in live_ids:
+                    stale.append(str(point.get("id")))
+            next_offset = result.get("next_page_offset")
+            if not next_offset or not points:
+                break
+            offset = next_offset
+        for start in range(0, len(stale), 500):
+            await self.client.post(
+                f"{self.config.qdrant.url}/collections/{collection}/points/delete?wait=true",
+                json={"points": stale[start:start + 500]},
+                timeout=120.0,
+            )
+        return {"removed": len(stale)}
 
     async def _ensure_collection(self, collection_name: str):
         """Create Qdrant collection if it doesn't exist."""

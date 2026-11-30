@@ -5,17 +5,25 @@ import binascii
 import quopri
 import re
 
+PARSER_VERSION = "1.0.0"
+
 
 def _encoding(header: str, values: str) -> bool:
     """Match a complete encoding parameter, optionally quoted."""
     return bool(re.search(rf'(?:^|;)ENCODING="?(?:{values})"?(?:;|$)', header, re.IGNORECASE))
 
 
-def extract_vcard_text(content: bytes) -> str | None:
+def extract_vcard_text(content: bytes, warnings: list[str] | None = None) -> str | None:
     """Return vCard properties, including multiple cards and folded lines.
 
-    Binary values are omitted; this is not a complete vCard parser.
+    Binary values are omitted; this is not a complete vCard parser. Skipped
+    binary properties, invalid base64 and unknown charsets are reported through
+    ``warnings`` when supplied so metadata-only omissions are not silent.
     """
+
+    def note(message: str) -> None:
+        if warnings is not None:
+            warnings.append(f"vCard: {message} (parser=vcard v{PARSER_VERSION})")
     # Preserve undecodable bytes until each property's declared charset is known.
     utf16 = content.startswith((b"\xff\xfe", b"\xfe\xff"))
     text = (
@@ -58,6 +66,8 @@ def extract_vcard_text(content: bytes) -> str | None:
         name = header.split(";", 1)[0].rsplit(".", 1)[-1].upper()
         params = header.upper()
         if name in {"VERSION", "PHOTO", "LOGO", "SOUND", "KEY"}:
+            if name != "VERSION":
+                note(f"binary property {name} omitted (metadata only)")
             continue
         base64_encoded = _encoding(params, "B|BASE64")
         # Only decode known textual properties: unknown extensions may carry
@@ -73,6 +83,7 @@ def extract_vcard_text(content: bytes) -> str | None:
             try:
                 raw = base64.b64decode(raw, validate=True)
             except (binascii.Error, ValueError):
+                note(f"invalid base64 in property {name}")
                 continue
         elif _encoding(params, "QUOTED-PRINTABLE"):
             raw = quopri.decodestring(raw)
@@ -84,6 +95,7 @@ def extract_vcard_text(content: bytes) -> str | None:
                     charset.group(1).strip('"') if charset else "utf-8", errors="replace"
                 )
             except LookupError:
+                note(f"unknown charset in property {name}; decoded as UTF-8")
                 value = raw.decode("utf-8", errors="replace")
         value = re.sub(r"\\[nN]", "\n", value)
         value = re.sub(r"\\([,;\\])", r"\1", value).strip()

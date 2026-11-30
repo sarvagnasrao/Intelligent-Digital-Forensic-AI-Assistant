@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING
 
-from sqlalchemy import exists, func, or_, select, tuple_, update
+from sqlalchemy import delete, exists, func, or_, select, tuple_, update
 from sqlalchemy.dialects.sqlite import insert
 
 from app.analysis.cloud_authorization import cloud_evidence_scope
@@ -350,6 +350,10 @@ class CloudAnalysisRun:
         self.eligible = 0
         self.incomplete = 0
         self.total = 0
+        # Cache rows rejected by validation are deleted in the caller-owned
+        # transaction, never during the read-only preparation phase.
+        self._invalid_cache_ids: list[int] = []
+        self._cache_row_ids: dict[str, int] = {}
 
     def _check_active(self) -> User:
         self.service._check_cancelled(self.job)
@@ -565,43 +569,70 @@ class CloudAnalysisRun:
             message = f"{prefix} {message}"
         return self._finish(status, stage, message, error=error)
 
+    def _provider_key(self) -> str:
+        """Per-connection key shared with the worker's authoritative lease."""
+        return f"cloud:{self.selection.get('connection_id', 'default')}"
+
+    async def _dispatch(
+        self, text: str, passage_id: str, case_id: int, selection: dict,
+    ) -> str:
+        """One paced, locally bounded desktop request.
+
+        The desktop does NOT reserve a cross-process slot here. The worker's
+        ``with_lease()`` is the single authoritative reservation for every
+        provider request; ``submit_passage`` applies only the local
+        ``cloud_scheduler.get_semaphore()``. Pacing is per connection so an
+        interruption can cancel the in-task request without abandoning a lease.
+        """
+        from app.analysis.cloud_scheduler import pace_request
+
+        await pace_request(self._provider_key())
+        return await submit_passage(
+            get_config(), case_id=case_id, selection=selection,
+            passage_id=passage_id, text=text,
+        )
+
+    def _cleanup_invalid_cache(self) -> None:
+        """Delete cache rows rejected by validation in the caller's transaction."""
+        if not self._invalid_cache_ids:
+            return
+        from app.analysis.models import CloudAnalysisCache
+
+        self.session.execute(
+            delete(CloudAnalysisCache).where(
+                CloudAnalysisCache.id.in_(self._invalid_cache_ids)
+            )
+        )
+        self._invalid_cache_ids.clear()
+
     async def _submit_concurrent(self, items: list[tuple[Artifact, CloudAnalysisPassage, str, str]]) -> dict[str, str | CloudAnalysisError]:
-        """Dispatch provider HTTP requests concurrently under a bounded scheduler.
+        """Dispatch provider HTTP requests concurrently under local limits.
 
         No SQLAlchemy session is touched here; case_id and selection are read as
         plain values so no shared session-bound attribute is accessed from a
-        concurrent coroutine. Results are keyed by passage_id and persisted
-        later by ``_persist_result`` on the run's single session.
+        concurrent coroutine. The only cross-process reservation is created by
+        the worker; an interruption cancels these tasks in place rather than
+        merely preventing new ones. Results are keyed by passage_id and
+        persisted later by ``_process`` on the run's single session.
         """
         import asyncio
-        from app.analysis.cloud_scheduler import pace_request
-        from app.analysis.provider_budget import LeaseLostError, with_lease
-        provider_key = f"cloud:{self.selection.get('connection_id', 'default')}"
+
         case_id = self.job.case_id
         selection = self.selection
 
         async def one(text: str, passage_id: str):
-            async def action():
-                await pace_request(provider_key)
-                try:
-                    return await submit_passage(
-                        get_config(), case_id=case_id, selection=selection,
-                        passage_id=passage_id, text=text,
-                    )
-                except CloudAnalysisError as exc:
-                    return exc
-
             try:
-                result = await with_lease(provider_key, action)
-            except LeaseLostError as exc:
-                return passage_id, CloudAnalysisError(str(exc))
+                result = await self._dispatch(text, passage_id, case_id, selection)
+            except CloudAnalysisError as exc:
+                result = exc
             return passage_id, result
 
         tasks = [asyncio.create_task(one(text, pid)) for _, _, text, pid in items]
 
         async def cancel_when_interrupted() -> None:
             # Cancellation must stop in-flight HTTP requests, not just prevent
-            # new ones. Cancelling a task releases its provider slot in finally.
+            # new ones. The worker releases its authoritative lease in its own
+            # finally block when the cancelled request unwinds.
             while any(not task.done() for task in tasks):
                 if self.interrupted():
                     for task in tasks:
@@ -629,9 +660,15 @@ class CloudAnalysisRun:
         return outcomes
 
     def _cache_lookup(self, text: str, passage_id: str):
-        """Return a compatible cached result for this passage, or None."""
+        """Return a validated cached result for this passage, or None.
+
+        A row that cannot be parsed or no longer matches the current schema
+        and source is a miss. It is queued for deletion in the caller-owned
+        write transaction and never silently reused.
+        """
         import hashlib
         import json
+
         from app.analysis.models import CloudAnalysisCache
         input_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
         provider_name = self.selection.get("connection_name", "cloud")
@@ -653,9 +690,23 @@ class CloudAnalysisRun:
         )
         if cached is None:
             return None
-        result = json.loads(cached.result_json)
-        result["passage_id"] = passage_id
-        return result
+        try:
+            decoded = json.loads(cached.result_json)
+            if not isinstance(decoded, dict):
+                raise ValueError("cached cloud result is not an object")
+            # The cache is keyed by passage text, so the same answer can serve a
+            # different passage id. Re-bind the echo before full validation;
+            # every other field is still checked against the current source.
+            decoded["passage_id"] = passage_id
+            result = validate_cloud_output(passage_id, text, json.dumps(decoded))
+            self._cache_row_ids[passage_id] = cached.id
+            return result
+        except (TypeError, ValueError):
+            # Corrupt or schema-stale cache rows must not break the run or be
+            # reused. Cleanup is deferred so no write lock is held during the
+            # concurrent provider phase.
+            self._invalid_cache_ids.append(cached.id)
+            return None
 
     async def _process(self, artifact: Artifact, passage: CloudAnalysisPassage, raw_override=None, cached_override=None) -> dict | None:
         self._check_active()
@@ -669,8 +720,10 @@ class CloudAnalysisRun:
         # independently verifies the named destination and current case consent.
         self._check_source(artifact, start, text)
         self.session.commit()
-        # Provider throttling is handled by retry/backoff on 429/503 responses;
-        # no fixed delay is imposed between passages.
+        # Drop rejected cache rows in the caller-owned transaction before any
+        # provider work in this phase. Pacing and the local semaphore are
+        # applied by _dispatch; retry/backoff handles 429/503 responses.
+        self._cleanup_invalid_cache()
         if self.interrupted():
             raise CloudAnalysisInterrupted("Cloud analysis interrupted; it will resume on return.")
 
@@ -703,9 +756,16 @@ class CloudAnalysisRun:
                     "Cached cloud result failed source validation for passage %s; retrying provider",
                     passage_id,
                 )
+                # Do not keep a cache row that can no longer be stored against
+                # its source; remove it in this caller-owned transaction.
+                row_id = self._cache_row_ids.pop(passage_id, None)
+                if row_id is not None:
+                    self._invalid_cache_ids.append(row_id)
+                self._cleanup_invalid_cache()
                 self._record(passage, "invalid_output")
                 cached_result = None
             else:
+                self._cache_row_ids.pop(passage_id, None)
                 self._record(passage, "completed", cached_result)
                 self._persist_progress()
                 return None
@@ -718,10 +778,7 @@ class CloudAnalysisRun:
             raw = raw_override
         else:
             try:
-                raw = await submit_passage(
-                    get_config(), case_id=self.job.case_id, selection=self.selection,
-                    passage_id=passage_id, text=text,
-                )
+                raw = await self._dispatch(text, passage_id, self.job.case_id, self.selection)
             except CloudAnalysisError as exc:
                 self._reserve_write()
                 self._check_source(artifact, start, text)

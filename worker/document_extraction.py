@@ -1,5 +1,8 @@
 """Extract embedded text from documents without changing evidence files."""
 
+PARSER_VERSION = "1.0.0"
+"""Provenance stamp for the QtPdf-backed PDF extractor."""
+
 
 def extract_pdf_text(content: bytes, max_chars: int | None = None, warnings: list[str] | None = None) -> str | None:
     """Return embedded PDF text in page order, or None when unavailable.
@@ -26,7 +29,9 @@ def extract_pdf_text(content: bytes, max_chars: int | None = None, warnings: lis
                 document.load(buffer)
                 if document.status() != QPdfDocument.Status.Ready:
                     if warnings is not None:
-                        warnings.append(f"PDF could not be loaded: {document.error()}")
+                        warnings.append(
+                            f"PDF could not be loaded: {document.error()} (QtPdf v{PARSER_VERSION})"
+                        )
                     return None
                 pages: list[str] = []
                 length = 0
@@ -35,7 +40,9 @@ def extract_pdf_text(content: bytes, max_chars: int | None = None, warnings: lis
                         text = document.getAllText(page).text().strip()
                     except (RuntimeError, ValueError) as exc:
                         if warnings is not None:
-                            warnings.append(f"page {page + 1}: {exc}")
+                            warnings.append(
+                                f"page {page + 1}: {exc} (QtPdf v{PARSER_VERSION})"
+                            )
                         continue
                     if not text:
                         continue
@@ -55,5 +62,7 @@ def extract_pdf_text(content: bytes, max_chars: int | None = None, warnings: lis
             buffer.close()
     except (ImportError, RuntimeError, ValueError) as exc:
         if warnings is not None:
-            warnings.append(f"PDF extraction failed: {exc}")
+            warnings.append(
+                f"PDF extraction failed: {exc} (QtPdf v{PARSER_VERSION})"
+            )
         return None

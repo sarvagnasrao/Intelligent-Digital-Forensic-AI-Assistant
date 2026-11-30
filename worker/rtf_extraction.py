@@ -7,6 +7,8 @@ proof that a particular renderer displayed it.
 
 import re
 
+PARSER_VERSION = "1.0.0"
+
 _CONTROL = re.compile(rb"([a-zA-Z]+)(-?\d+)? ?")
 _SKIP = {b"fonttbl", b"colortbl", b"stylesheet", b"info", b"pict",
          b"object", b"objdata", b"filetbl", b"listtable", b"listoverridetable",
@@ -14,15 +16,22 @@ _SKIP = {b"fonttbl", b"colortbl", b"stylesheet", b"info", b"pict",
          b"footerl", b"footerr", b"fldinst", b"xmlopen", b"xmlclose"}
 
 
-def extract_rtf_text(content: bytes) -> str | None:
+def extract_rtf_text(content: bytes, warnings: list[str] | None = None) -> str | None:
     """Return recoverable text from a structurally valid RTF document.
 
     Supports ANSI code pages, hex escapes and RTF Unicode fallback. Unknown
     destinations marked with \\* and binary payloads are ignored. Malformed
-    groups or binary lengths return None rather than indexing partial garbage.
+    groups or binary lengths return None rather than indexing partial garbage;
+    the reason is reported through ``warnings`` when supplied.
     """
-    if not content.startswith(b"{\\rtf"):
+
+    def fail(reason: str) -> None:
+        if warnings is not None:
+            warnings.append(f"RTF: {reason} (parser=rtf v{PARSER_VERSION})")
         return None
+
+    if not content.startswith(b"{\\rtf"):
+        return fail("not an RTF document")
     # Each group inherits its parent's destination and Unicode fallback count.
     stack = []
     skip = False
@@ -47,15 +56,15 @@ def extract_rtf_text(content: bytes) -> str | None:
         elif c == 125:  # }
             flush_text()
             if not stack:
-                return None
+                return fail("unbalanced closing brace")
             skip, uc, codepage = stack.pop()
             i += 1
             if not stack and content[i:].strip():
-                return None
+                return fail("trailing bytes after document group")
         elif c == 92:
             i += 1
             if i >= len(content):
-                return None
+                return fail("trailing escape at end of file")
             symbol = content[i]
             if symbol in (92, 123, 125, 126, 45, 95):
                 if fallback:
@@ -69,11 +78,11 @@ def extract_rtf_text(content: bytes) -> str | None:
                 i += 1
             elif symbol == 39:
                 if i + 2 >= len(content):
-                    return None
+                    return fail("truncated hex escape")
                 try:
                     value = int(content[i + 1:i + 3], 16)
                 except ValueError:
-                    return None
+                    return fail("invalid hex escape")
                 if fallback:
                     fallback -= 1
                 elif not skip:
@@ -89,7 +98,7 @@ def extract_rtf_text(content: bytes) -> str | None:
                 i = match.end()
                 if word == b"bin":
                     if number is None or number < 0 or i + number > len(content):
-                        return None
+                        return fail("invalid \\bin length")
                     i += number
                 elif word in _SKIP:
                     skip = True
@@ -118,7 +127,7 @@ def extract_rtf_text(content: bytes) -> str | None:
                     pending.append(c)
             i += 1
     if stack:
-        return None
+        return fail("unbalanced groups at end of file")
     flush_text()
     # Combine UTF-16 surrogate pairs emitted by consecutive \u controls.
     text = "".join(out).encode("utf-16", errors="surrogatepass").decode("utf-16", errors="replace")

@@ -136,11 +136,13 @@ class AnalysisRunner(QObject):
                     or not AuthService(session).user_can_write_case(user, self._case_id)):
                 self._emit_status("Analysis unavailable: case write access required")
                 return
+            # Crash recovery is maintenance, not a feature toggle: stale cloud
+            # claims must be closed even when analysis/cloud are disabled.
+            service.recover_cloud_jobs()
+            session.commit()
             if not (service.config.analysis.enabled or service.config.analysis.cloud_enabled):
                 self._emit_status("Analysis disabled in settings")
                 return
-            service.recover_cloud_jobs(self._case_id)
-            session.commit()
             if service.is_examination_running(self._case_id):
                 self._emit_status("Waiting for the examination to finish")
                 return

@@ -1686,6 +1686,23 @@ class EvidencePage(ResponsivePage):
                     selection.SelectionFlag.Select | selection.SelectionFlag.Rows,
                 )
 
+    def focus_evidence(self, evidence_pk: int) -> None:
+        """Select and reveal one evidence row for cross-page navigation."""
+        if not self.evidence_service or not self.case_context:
+            return
+        self.refresh()
+        selection = self.table_view.selectionModel()
+        selection.clearSelection()
+        self._reselect([evidence_pk])
+        for row in range(self.table_model.rowCount()):
+            item = self.table_model.item(row, 0)
+            if item and item.data(Qt.ItemDataRole.UserRole) == evidence_pk:
+                self.table_view.scrollTo(
+                    self.table_model.index(row, 0),
+                    QAbstractItemView.ScrollHint.EnsureVisible,
+                )
+                break
+
     def _on_selection_changed(self, *_args):
         self.clear_selection_btn.setEnabled(bool(self._selected_rows()))
         pane = getattr(self, "detail_pane", None)

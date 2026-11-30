@@ -178,12 +178,14 @@ class AnalysisService:
         if not self.config.analysis.cloud_enabled:
             return False
         self._authorize_cloud_queue(exam.case_id, user)
+        self._purge_expired_cloud_cache()
         selection = cloud_queue.authorized_selection(self.session, exam.case_id)
         return bool(selection and cloud_queue.enqueue_examination(self.session, exam, selection))
 
     def enqueue_cloud_existing(self, case_id: int, user: User) -> int:
         """Queue missing work, or explicitly retry incomplete jobs; caller commits."""
         self._authorize_cloud_queue(case_id, user)
+        self._purge_expired_cloud_cache()
         selection = cloud_queue.authorized_selection(self.session, case_id, required=True)
         return cloud_queue.requeue_existing(self.session, case_id, selection)
 
@@ -199,10 +201,22 @@ class AnalysisService:
     def cloud_progress(self, case_id: int) -> dict:
         return cloud_queue.case_progress(self.session, case_id)
 
-    def recover_cloud_jobs(self, case_id: int) -> None:
-        """Close out expired cloud claims, without taking a live runner's job."""
+    def recover_cloud_jobs(self, case_id: int | None = None) -> None:
+        """Close out expired cloud claims in every case.
+
+        A stranded claim is not bound to the case currently open in the GUI: a
+        crash, an archived case or a closed window can leave a job running while
+        the investigator works elsewhere. The sweep is therefore global and is
+        independent of the analysis/cloud settings, which govern only *new*
+        work; the stale-after window is the sole protection for a live runner.
+
+        ``case_id`` is accepted for compatibility with older callers but is
+        deliberately not applied as a filter, because narrowing the sweep would
+        leave other cases stranded.
+        """
+        if case_id is not None:
+            logger.debug("Cloud recovery requested from case %s; sweeping all cases", case_id)
         running = update(AnalysisJob).where(
-            AnalysisJob.case_id == case_id,
             AnalysisJob.cloud_examination_job_id.is_not(None),
             AnalysisJob.status == AnalysisJobStatus.RUNNING,
             AnalysisJob.updated_at <= _now() - CLOUD_DISPATCH_STALE_AFTER,
@@ -367,6 +381,7 @@ class AnalysisService:
         if job.cloud_examination_job_id is not None:
             if job.status == AnalysisJobStatus.COMPLETED:
                 return False
+            self._purge_expired_cloud_cache()
             selection = cloud_queue.authorized_selection(self.session, case_id, required=True)
             queued = cloud_queue.requeue_job(self.session, job, selection)
             self.session.commit()
@@ -416,6 +431,52 @@ class AnalysisService:
         if not result.rowcount:
             raise AnalysisCancelled("Cancelled by investigator")
         self.session.commit()
+
+    def _supplementary_stages(
+        self, job: AnalysisJob, artifacts: list[Artifact],
+    ) -> list[tuple[str, Callable[[], None]]]:
+        """Advisory case-level passes run after the primary extraction.
+
+        Imports stay inside each callable so a stage whose module is missing is
+        reported as *that stage's* failure instead of aborting the other passes.
+        """
+        case_id = job.case_id
+        artifact_ids = {artifact.id for artifact in artifacts}
+        # AnalysisJob has no created_by relationship; LeadService resolves the
+        # case author when no explicit id is supplied.
+        author_id = self.session.scalar(
+            select(Case.created_by_id).where(Case.id == case_id)
+        )
+
+        def anomaly() -> None:
+            from app.analysis.anomaly_service import AnomalyService
+            AnomalyService(self.session).detect(case_id)
+
+        def credentials() -> None:
+            from app.analysis.credential_service import CredentialService
+            CredentialService(self.session).detect(case_id)
+
+        def watchlists() -> None:
+            from app.analysis.watchlist_service import WatchlistService
+            WatchlistService(self.session).scan(case_id)
+
+        def contradictions() -> None:
+            from app.analysis.contradiction_service import ContradictionService
+            ContradictionService(self.session).detect(
+                case_id, affected_artifact_ids=artifact_ids,
+            )
+
+        def leads() -> None:
+            from app.analysis.lead_service import LeadService
+            LeadService(self.session).sync(case_id, created_by_id=author_id)
+
+        return [
+            ("anomaly", anomaly),
+            ("credentials", credentials),
+            ("watchlists", watchlists),
+            ("contradictions", contradictions),
+            ("leads", leads),
+        ]
 
     async def run(
         self, job_pk: int, user: User, *, interrupted: Callable[[], bool] | None = None,
@@ -492,49 +553,28 @@ class AnalysisService:
             if parameters.get("build_relationships", True):
                 self._build_relationships(job)
 
-            stage_failures = []
-            try:
-                from app.analysis.anomaly_service import AnomalyService
-                AnomalyService(self.session).detect(job.case_id)
-                self.session.commit()
-            except Exception as exc:
-                self.session.rollback()
-                logger.warning("Anomaly detection failed for case %s: %s", job.case_id, exc)
-                stage_failures.append("anomaly")
-            try:
-                from app.analysis.credential_service import CredentialService
-                CredentialService(self.session).detect(job.case_id)
-                self.session.commit()
-            except Exception as exc:
-                self.session.rollback()
-                logger.warning("Credential detection failed for case %s: %s", job.case_id, exc)
-                stage_failures.append("credentials")
-            try:
-                from app.analysis.watchlist_service import WatchlistService
-                WatchlistService(self.session).scan(job.case_id)
-                self.session.commit()
-            except Exception as exc:
-                self.session.rollback()
-                logger.warning("Watchlist scan failed for case %s: %s", job.case_id, exc)
-                stage_failures.append("watchlists")
-            try:
-                from app.analysis.contradiction_service import ContradictionService
-                ContradictionService(self.session).detect(
-                    job.case_id, affected_artifact_ids={a.id for a in artifacts}
-                )
-                self.session.commit()
-            except Exception as exc:
-                self.session.rollback()
-                logger.warning("Contradiction detection failed for case %s: %s", job.case_id, exc)
-                stage_failures.append("contradictions")
-            try:
-                from app.analysis.lead_service import LeadService
-                LeadService(self.session).sync(job.case_id, created_by_id=job.created_by.id if job.created_by else None)
-                self.session.commit()
-            except Exception as exc:
-                self.session.rollback()
-                logger.warning("Lead sync failed for case %s: %s", job.case_id, exc)
-                stage_failures.append("leads")
+            # Advisory case-level passes: the deterministic extraction above is
+            # the job's primary result, so one of these failing does not discard
+            # it. The failure (with its reason) must still reach the queue UI;
+            # never downgrade a real exception to a clean success.
+            stage_failures: list[str] = []
+            stage_errors: list[str] = []
+            case_id = job.case_id
+            for name, run_stage in self._supplementary_stages(job, artifacts):
+                try:
+                    run_stage()
+                    self.session.commit()
+                except AnalysisCancelled:
+                    # Only run()'s cancellation handler may settle the job.
+                    raise
+                except Exception as exc:  # noqa: BLE001 - advisory stage only
+                    self.session.rollback()
+                    logger.warning(
+                        "%s stage failed for case %s", name, case_id, exc_info=True,
+                    )
+                    stage_failures.append(name)
+                    reason = str(exc) or exc.__class__.__name__
+                    stage_errors.append(f"{name} ({type(exc).__name__}: {reason[:200]})")
 
             summary = (
                 f"{entity_count:,} entities, {timeline_count:,} timeline events"
@@ -542,7 +582,14 @@ class AnalysisService:
                 + (f"; {llm_skipped_note}" if llm_skipped_note else "")
                 + (f"; stage failures: {', '.join(stage_failures)}" if stage_failures else "")
             )
-            return self._finish(job, entity_count=entity_count, message=summary)
+            error_message = (
+                "Supplementary analysis stages failed: " + "; ".join(stage_errors)
+                if stage_errors else None
+            )
+            return self._finish(
+                job, entity_count=entity_count, message=summary,
+                error_message=error_message,
+            )
 
         except cloud_queue.CloudAnalysisInterrupted as exc:
             return self._settle_cloud(
@@ -639,13 +686,17 @@ class AnalysisService:
             parameters.update(stored)
         return parameters
 
-    def _finish(self, job: AnalysisJob, *, entity_count: int, message: str) -> dict:
+    def _finish(
+        self, job: AnalysisJob, *, entity_count: int, message: str,
+        error_message: str | None = None,
+    ) -> dict:
         self._check_cancelled(job)
         result = self.session.execute(update(AnalysisJob).where(
             AnalysisJob.id == job.id, AnalysisJob.status == AnalysisJobStatus.RUNNING,
             AnalysisJob.progress_message != "Cancelling…",
         ).values(status=AnalysisJobStatus.COMPLETED, stage="done", progress_percent=100,
-                 entity_count=entity_count, progress_message=message, completed_at=_now()))
+                 entity_count=entity_count, progress_message=message,
+                 error_message=error_message, completed_at=_now()))
         if not result.rowcount:
             raise AnalysisCancelled("Cancelled by investigator")
         self.session.commit()

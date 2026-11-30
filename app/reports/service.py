@@ -197,6 +197,16 @@ class ReportService:
             report.finding_ids_json = json.dumps([f.finding_id for f in findings])
             report.artifact_ids_json = json.dumps([a.artifact_id for a in artifacts])
 
+            # Record generation and the file digest in the same transaction.
+            actor = generated_by if isinstance(generated_by, User) else self.session.get(User, report.generated_by_id)
+            if actor is not None:
+                from app.audit.service import AuditService
+
+                AuditService(self.session).log_report_generate(
+                    actor, report.case_id, report.id, report.format.value,
+                    report.content_hash,
+                )
+
             self.session.commit()
             return report
 

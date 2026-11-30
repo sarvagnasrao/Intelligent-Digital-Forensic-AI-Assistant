@@ -21,6 +21,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    true,
     Index,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -230,6 +231,8 @@ class AnomalyObservation(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False)
     score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     source_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    content_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active", server_default="active")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -237,6 +240,7 @@ class AnomalyObservation(Base):
     __table_args__ = (
         Index("ix_anomaly_case", "case_id"),
         Index("ix_anomaly_artifact", "artifact_id"),
+        Index("ix_anomaly_content_key", "content_key"),
     )
 
 
@@ -255,6 +259,8 @@ class CredentialIndicator(Base):
     indicator_type: Mapped[str] = mapped_column(String(64), nullable=False)
     masked_value: Mapped[str] = mapped_column(String(256), nullable=False)
     source_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    content_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active", server_default="active")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -262,6 +268,7 @@ class CredentialIndicator(Base):
     __table_args__ = (
         Index("ix_credential_case", "case_id"),
         Index("ix_credential_artifact", "artifact_id"),
+        Index("ix_credential_content_key", "content_key"),
     )
 
 
@@ -395,6 +402,7 @@ class Watchlist(Base):
     )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     pattern: Mapped[str] = mapped_column(String(512), nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -416,6 +424,8 @@ class WatchlistMatch(Base):
         Integer, ForeignKey("artifacts.id", ondelete="SET NULL"), nullable=True, index=True
     )
     excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    match_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active", server_default="active")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -423,4 +433,5 @@ class WatchlistMatch(Base):
     __table_args__ = (
         Index("ix_watchlist_match_case", "case_id"),
         Index("ix_watchlist_match_watchlist", "watchlist_id"),
+        Index("ix_watchlist_match_key", "match_key"),
     )

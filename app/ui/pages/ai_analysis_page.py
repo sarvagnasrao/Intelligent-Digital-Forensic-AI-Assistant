@@ -35,7 +35,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.ai.case_memory import CASE_NOTE_MODE, MAX_CASE_NOTE_CHARS, case_memory_request
+from app.ai.case_memory import (
+    CASE_NOTE_MODE,
+    MAX_CASE_NOTE_CHARS,
+    case_correction_request,
+    case_memory_request,
+    note_identifiers,
+)
 from app.auth.models import UserRole
 from app.config import cloud_api_key, connection_api_key, get_config, loopback_url
 from app.ui import qt_threads
@@ -2444,8 +2450,8 @@ class AIAnalysisPage(ResponsivePage):
             self._save_investigation_lead(question[5:].strip(), user)
             return
 
-        if question.casefold().startswith(("correct:", "correction:")):
-            self._handle_correction(question.split(":", 1)[1].strip(), user)
+        if correction := case_correction_request(question):
+            self._handle_correction(correction[1], user)
             return
 
         # Deterministic fast path for clearly factual questions (no LLM).
@@ -2598,7 +2604,6 @@ class AIAnalysisPage(ResponsivePage):
             if action == "save":
                 service.add_message(self._case_id, "user", note, mode=CASE_NOTE_MODE)
                 try:
-                    import re
                     from app.ai.models import CaseMemory
                     from app.analysis.case_memory_correlation import correlate_memory
                     memory = CaseMemory(
@@ -2606,7 +2611,7 @@ class AIAnalysisPage(ResponsivePage):
                         author_id=user.id,
                         memory_type="statement",
                         content=note,
-                        extracted_identifiers=",".join(re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\b[0-9a-fA-F]{32,64}\b", note)),
+                        extracted_identifiers=note_identifiers(note),
                         status="active",
                     )
                     service.session.add(memory)
@@ -2645,7 +2650,6 @@ class AIAnalysisPage(ResponsivePage):
     def _handle_correction(self, note: str, user) -> None:
         from app.ai.models import CaseMemory
         from app.analysis.case_memory_correlation import correlate_memory
-        import re
 
         if not note:
             QMessageBox.warning(self, "Correction", "Enter the corrected information after 'Correct:'.")
@@ -2667,7 +2671,7 @@ class AIAnalysisPage(ResponsivePage):
                 author_id=user.id,
                 memory_type="correction",
                 content=note,
-                extracted_identifiers=",".join(re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\b[0-9a-fA-F]{32,64}\b", note)),
+                extracted_identifiers=note_identifiers(note),
                 status="active",
                 correction_of_id=previous.id if previous is not None else None,
             )

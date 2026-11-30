@@ -120,7 +120,7 @@ class EvidenceService:
         to .001 rather than silently registering only the selected fragment.
         """
         if (re.fullmatch(r".+\.e[a-z][a-z0-9]", path.name, re.IGNORECASE)
-                and any(p.name.casefold() == (path.stem + ".e01").casefold()
+                and any(p.is_file() and p.name.casefold() == (path.stem + ".e01").casefold()
                         for p in path.parent.iterdir())):
             raise ValueError("EWF segments beyond E99 are not supported")
         ewf = re.fullmatch(r"(.+)\.e(\d{2})", path.name, re.IGNORECASE)
@@ -137,7 +137,7 @@ class EvidenceService:
             if not parts_by_number or sorted(parts_by_number) != list(range(1, max(parts_by_number) + 1)):
                 raise FileNotFoundError(f"Incomplete EWF segment set for {path.name}")
             # EWF also supports EAA and later segments; do not silently truncate.
-            if any(re.fullmatch(re.escape(stem) + r"\.e[a-z][a-z0-9]", p.name, re.IGNORECASE)
+            if any(p.is_file() and re.fullmatch(re.escape(stem) + r"\.e[a-z][a-z0-9]", p.name, re.IGNORECASE)
                    for p in path.parent.iterdir()):
                 raise ValueError("EWF segments beyond E99 are not supported")
             return [parts_by_number[n] for n in sorted(parts_by_number)]
@@ -161,9 +161,14 @@ class EvidenceService:
                 break
             parts.append(part)
             index += 1
+        # Scan with a regex rather than glob(): a segment stem containing glob
+        # metacharacters (e.g. "[" or "?") would be read as a pattern and a real
+        # gap could be missed. Ignorecase preserves Windows glob semantics.
+        later_pattern = re.compile(re.escape(first.stem) + r"\.(\d{3})$", re.IGNORECASE)
         later_parts = [
-            candidate for candidate in first.parent.glob(f"{first.stem}.*")
-            if (match := re.search(r"\.(\d{3})$", candidate.name))
+            candidate for candidate in first.parent.iterdir()
+            if candidate.is_file()
+            and (match := later_pattern.fullmatch(candidate.name))
             and int(match.group(1)) > len(parts)
         ]
         if later_parts:
@@ -678,10 +683,16 @@ class EvidenceService:
         auth_service = AuthService(self.session)
         if not auth_service.user_can_write_case(performed_by, evidence.case_id):
             raise PermissionError("Read-only users cannot restore evidence")
-        archive_event = next(
-            (event for event in reversed(evidence.custody_events)
-             if event.event_type == "archived"), None
-        )
+        # The custody_events relationship has no guaranteed order. Query the
+        # newest archive event explicitly so a repeated archive/restore cycle
+        # restores the status recorded by the most recent archive, not an
+        # older one from an arbitrary relationship order.
+        archive_event = self.session.execute(
+            select(CustodyEvent).where(
+                CustodyEvent.evidence_id == evidence.id,
+                CustodyEvent.event_type == "archived",
+            ).order_by(CustodyEvent.performed_at.desc(), CustodyEvent.id.desc())
+        ).scalars().first()
         prior = EvidenceStatus.REGISTERED
         if archive_event and archive_event.metadata_json:
             try:
@@ -1136,7 +1147,17 @@ class EvidenceService:
 
     def file_state(self, evidence: Evidence) -> str:
         target = evidence.stored_path or evidence.source_path
-        if not target or not Path(target).is_file():
+        if not target:
+            return self.STORED_MISSING
+        # A split image is one item: checking only the canonical first segment
+        # would report "present" while a later segment is gone. Resolve the
+        # same complete set that hashing/export use and require every part.
+        # An incomplete/gapped set is not truthfully present.
+        try:
+            parts = self._split_image_parts(Path(target))
+        except (OSError, ValueError):
+            return self.STORED_MISSING
+        if not parts or not all(part.is_file() for part in parts):
             return self.STORED_MISSING
         return self.STORED_PRESENT if evidence.stored_path else self.STORED_REFERENCE
 
@@ -1339,7 +1360,7 @@ class EvidenceService:
         }
 
     def case_store_files(self, evidence: Evidence) -> list[Path]:
-        """Files this item owns inside the case store; never the source."""
+        """Files this item owns inside its own case folder; never the source."""
         if not evidence.stored_path:
             return []
         configured = self.config.worker.evidence_root_windows or ""
@@ -1348,10 +1369,14 @@ class EvidenceService:
             # ours to delete, so nothing is deleted.
             return []
         root = Path(configured).resolve()
+        # Case isolation: a stored_path pointing into a different case's folder
+        # must never make another case's files deletable.
+        case_root = (root / str(evidence.case_id)).resolve()
         owned: list[Path] = []
         for part in self.stored_parts(evidence):
             try:
-                if part.is_file() and root in part.resolve().parents:
+                resolved = part.resolve()
+                if part.is_file() and resolved.is_relative_to(case_root):
                     owned.append(part)
             except OSError:
                 continue
@@ -1577,7 +1602,6 @@ class EvidenceService:
             )
 
         target_dir = Path(destination)
-        target_dir.mkdir(parents=True, exist_ok=True)
 
         # Check every segment before copying any of them.  This also rejects
         # exporting into the source directory, including hard links and symlinks.
@@ -1589,6 +1613,20 @@ class EvidenceService:
                 raise FileExistsError(f"Export destination already exists: {target}")
             target_names.add(name)
 
+        # Case isolation: export writes custody and audit records, so it is a
+        # write operation. Require a persisted active writer on the open case
+        # before creating the destination or writing any file/DB row (the same
+        # check verify_integrity uses). Path validation above stays first so an
+        # unsafe destination is rejected regardless of the actor.
+        from app.auth.service import AuthService
+
+        persisted = self.session.get(User, getattr(performed_by, "id", None))
+        if persisted is None or not AuthService(self.session).user_can_write_case(
+            persisted, evidence.case_id
+        ):
+            raise PermissionError("An active case writer is required to export evidence")
+
+        target_dir.mkdir(parents=True, exist_ok=True)
         total = sum(part.stat().st_size for part in parts)
         copied_bytes = 0
         copied: list[Path] = []

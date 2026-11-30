@@ -140,13 +140,24 @@ class GlobalShell(QWidget):
             "settings": self.settings_page,
         }
 
-        # Wire up global audit service
+        # The global audit page keeps this service for the shell's whole life:
+        # it refreshes on every visit and verifies the hash chain on demand.
+        # A session_scope() here closed the session during setup, so later
+        # queries ran against a closed session and the cached AuditEvent rows
+        # in the table were detached. Keep one owned session open instead and
+        # close it in shutdown().
+        self._global_audit_session = None
         if self.global_audit_page and hasattr(self.global_audit_page, "set_audit_service"):
-            from app.db.session import session_scope
-            with session_scope() as session:
+            try:
                 from app.audit.service import AuditService
-                audit_service = AuditService(session)
-                self.global_audit_page.set_audit_service(audit_service)
+                from app.db.session import get_session_factory
+
+                self._global_audit_session = get_session_factory()()
+                self.global_audit_page.set_audit_service(
+                    AuditService(self._global_audit_session)
+                )
+            except Exception:
+                self._global_audit_session = None
 
         # Forward case open signal from case management page to global shell
         self.case_mgmt_page.open_case_requested.connect(self.open_case_requested.emit)
@@ -285,6 +296,19 @@ class GlobalShell(QWidget):
                 widget.setText(text)
                 widget.returnPressed.emit()
                 break
+
+    def shutdown(self) -> None:
+        """Close the long-lived session this shell handed to the audit page."""
+        session = getattr(self, "_global_audit_session", None)
+        if session is None:
+            return
+        try:
+            session.close()
+        except Exception:  # noqa: BLE001 - closing must not raise
+            logging.getLogger(__name__).warning(
+                "Could not close the global audit session", exc_info=True
+            )
+        self._global_audit_session = None
 
 
 _CASE_PAGES = (
@@ -428,6 +452,11 @@ class CaseShell(QWidget):
             self.ai_page.configure_cloud_evidence_consent
         )
         self.entities_page.cloud_panel.source_requested.connect(self._inspect_cloud_source)
+        self.entities_page.geo_evidence_requested.connect(self._open_geo_evidence)
+        self.entities_page.geo_artifact_requested.connect(self._open_geo_artifact)
+        self.investigation_tools_page.watchlist_artifact_requested.connect(
+            self._open_watchlist_artifact
+        )
 
         splitter.addWidget(self.pages_stack)
         splitter.setSizes([260, 800])
@@ -517,6 +546,33 @@ class CaseShell(QWidget):
     def _inspect_cloud_source(self, case_id: int, citation: dict) -> None:
         if self._case_context is not None and self._case_context.case_id == case_id:
             self.ai_page._inspect_citation(citation)
+
+    def _open_geo_evidence(self, evidence_pk: int) -> None:
+        """Open the Evidence page and select the source behind a map point."""
+        if self._case_context is None or not getattr(self._case_context, "case_id", 0):
+            return
+        self.show_page_by_key("evidence")
+        focus = getattr(self.evidence_page, "focus_evidence", None)
+        if callable(focus):
+            focus(evidence_pk)
+
+    def _open_geo_artifact(self, artifact_pk: int) -> None:
+        """Open Artifacts & Search and select the artifact behind a map point."""
+        if self._case_context is None or not getattr(self._case_context, "case_id", 0):
+            return
+        self.show_page_by_key("artifacts")
+        focus = getattr(self.artifacts_page, "focus_artifact", None)
+        if callable(focus):
+            focus(artifact_pk)
+
+    def _open_watchlist_artifact(self, artifact_pk: int) -> None:
+        """Open Artifacts & Search from a watchlist match row."""
+        if self._case_context is None or not getattr(self._case_context, "case_id", 0):
+            return
+        self.show_page_by_key("artifacts")
+        focus = getattr(self.artifacts_page, "focus_artifact", None)
+        if callable(focus):
+            focus(artifact_pk)
 
     def _refresh_nav(self) -> None:
         titles = dict(_CASE_PAGES)
@@ -861,6 +917,14 @@ class NavigationController(QObject):
                         logging.getLogger(__name__).warning(
                             "A page failed to shut down cleanly", exc_info=True
                         )
+            close_shell = getattr(shell, "shutdown", None)
+            if callable(close_shell):
+                try:
+                    close_shell()
+                except Exception:  # noqa: BLE001 - closing must not raise
+                    logging.getLogger(__name__).warning(
+                        "A shell failed to release its session", exc_info=True
+                    )
         leftover = qt_threads.stop_all(wait_ms=3000)
         if leftover:
             logging.getLogger(__name__).warning(

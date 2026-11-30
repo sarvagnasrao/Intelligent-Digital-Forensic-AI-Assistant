@@ -68,6 +68,32 @@ def batch_size() -> int:
     return max(1, int(get_config().embeddings.batch_size or DEFAULT_BATCH_SIZE))
 
 
+def _embedding_fingerprint(config, provider: str, model: str, expected_dimensions: int) -> str:
+    """Stable, fixed-length identity of the embedding configuration.
+
+    Every setting that changes the meaning of a stored vector (provider, model,
+    requested dimensions and the local or cloud endpoint) is part of the
+    fingerprint, so a cache entry is never reused under a different
+    configuration. Hashing to a 64-character digest keeps the value inside the
+    cache column even when a cloud base URL is long.
+    """
+    import hashlib
+    import json
+
+    payload = json.dumps(
+        {
+            "provider": provider,
+            "model": model,
+            "dimensions": expected_dimensions,
+            "ollama_host": config.ollama.host.rstrip("/"),
+            "cloud_base_url": config.ollama.cloud_base_url.strip().rstrip("/"),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def model_available() -> bool:
     """True when Ollama is reachable and has the embedding model pulled.
 
@@ -166,9 +192,12 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
     import hashlib
     import json
 
-    fingerprint = f"{provider}|{model}|{expected_dimensions}|{ollama_host}|{config.ollama.cloud_base_url}"
+    fingerprint = _embedding_fingerprint(config, provider, model, expected_dimensions)
 
-    # Persistent case-scoped cache lookup (when a session is supplied).
+    # Persistent case-scoped cache lookup (when a session is supplied). A cache
+    # hit is a purely local read: no artifact text leaves the machine, so it
+    # does not need a fresh disclosure authorisation. The cloud consent gate
+    # below still guards every path that actually contacts the provider.
     cached_vectors: list[list[float] | None] = [None] * len(unique_texts)
     cache_miss_indices: list[int] = list(range(len(unique_texts)))
     if session is not None and case_id is not None:
@@ -176,20 +205,27 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
             from app.ai.embedding_cache import EmbeddingCache
             from sqlalchemy import select
 
-            for idx, value in enumerate(unique_texts):
-                content_hash = hashlib.sha256(value.encode("utf-8")).hexdigest()
-                row = session.scalar(
-                    select(EmbeddingCache).where(
-                        EmbeddingCache.case_id == case_id,
-                        EmbeddingCache.content_hash == content_hash,
-                        EmbeddingCache.config_fingerprint == fingerprint,
-                    )
+            content_hashes = [
+                hashlib.sha256(value.encode("utf-8")).hexdigest()
+                for value in unique_texts
+            ]
+            # One query for the whole batch instead of one per passage.
+            rows = session.execute(
+                select(EmbeddingCache).where(
+                    EmbeddingCache.case_id == case_id,
+                    EmbeddingCache.config_fingerprint == fingerprint,
+                    EmbeddingCache.content_hash.in_(content_hashes),
                 )
+            ).scalars().all()
+            by_hash = {row.content_hash: row for row in rows}
+            for idx, content_hash in enumerate(content_hashes):
+                row = by_hash.get(content_hash)
                 if row is not None:
                     cached_vectors[idx] = json.loads(row.vector_json)
                     cache_miss_indices.remove(idx)
         except Exception:
             cache_miss_indices = list(range(len(unique_texts)))
+            cached_vectors = [None] * len(unique_texts)
 
     # Perform the actual provider calls against the unique (uncached) inputs.
     miss_texts = [unique_texts[i] for i in cache_miss_indices]
@@ -333,8 +369,13 @@ def embed_texts(texts: list[str], *, batch: int | None = None, config=None, sess
     # Skip the original loop below by returning early.
     return vectors
 
-def embed_text(text: str, *, config=None) -> list[float]:
-    """Embed one string, for interactive search."""
+def embed_text(text: str, *, config=None, session=None, case_id=None) -> list[float]:
+    """Embed one string, for interactive search.
+
+    ``session``/``case_id`` are optional for local embeddings, but cloud
+    embeddings require them so the same destination-scoped consent gate that
+    guards indexing also guards the query text sent off the machine.
+    """
     if not text or not text.strip():
         return []
-    return embed_texts([text], config=config)[0]
+    return embed_texts([text], config=config, session=session, case_id=case_id)[0]

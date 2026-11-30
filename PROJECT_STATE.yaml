@@ -13,12 +13,12 @@ testing_authorized: false
 current_phase: '00'
 current:
   branch: release/idfa-desktop
-  head: 224962bdeb49048183cfdc754e4ba63bc898a1b3
+  head: 370f68f44c57d8f567f609c403b2661c87bcc280
   working_tree: dirty
   commit_convention:
-    implementation_commit: 224962bdeb49048183cfdc754e4ba63bc898a1b3
+    implementation_commit: 370f68f44c57d8f567f609c403b2661c87bcc280
     prior_state_reconciliation_commit: 0f5ded90e981945af7b120f9c19ab506053ac0f5
-    current_release_head: 224962bdeb49048183cfdc754e4ba63bc898a1b3
+    current_release_head: 370f68f44c57d8f567f609c403b2661c87bcc280
     note: 'head and current_release_head identify the audited implementation
       commit. The state reconciliation commit for this freeze-preparation task
       is the published commit containing this block; its full SHA is reported

@@ -13,7 +13,7 @@ testing_authorized: false
 current_phase: '00'
 current:
   branch: release/idfa-desktop
-  head: 11b93f63f24a556366e74f81616483d3836bccf0
+  head: 577075d9be2d04ed145d18e9d8962fbbe2b4bffb
   working_tree: dirty
   reconciled: true
   active_task: P12-02
@@ -27,7 +27,9 @@ current:
   - Native Windows visual/DPI acceptance remains unverified (P10-03).
   - P11-01 process ownership and credential safety remain unresolved; automatic
     shutdown currently refuses to stop services when ownership is uncertain.
-  - GitHub publication stopped: outgoing commit 2fb0f48 contains three split disk images.
+    GitHub publication blocker cleared: outgoing commit 2fb0f48 is contained in
+    no remote branch, and origin/release/idfa-desktop contains zero AURORA-SPLIT
+    or *.img files (verified 2026-11-30).
 reconciliation:
   date: '2026-11-27'
   task: P00-01

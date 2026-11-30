@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
     Float,
@@ -315,6 +316,11 @@ class RelationshipSupport(Base):
         Index("ix_rel_support_evidence", "evidence_id"),
         UniqueConstraint("relationship_id", "artifact_id", name="uq_rel_support_artifact"),
         UniqueConstraint("relationship_id", "evidence_id", name="uq_rel_support_evidence"),
+        # A support row carries exactly one source type: artifact XOR evidence.
+        CheckConstraint(
+            "(artifact_id IS NULL) != (evidence_id IS NULL)",
+            name="ck_rel_support_single_source",
+        ),
     )
 
 class CloudAnalysisCache(Base):

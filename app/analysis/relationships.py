@@ -344,6 +344,9 @@ class RelationshipBuilder:
         )
         affected_keys = {_key(entity) for entity in affected_entities}
         neighborhood = set(affected)
+        # Initialize before the conditional: artifacts without extracted
+        # entities still follow the incremental path with no shared values.
+        values: set[str] = set()
         if affected_keys:
             # Indexed query for entities sharing any affected normalized value.
             values = {key[1] for key in affected_keys}

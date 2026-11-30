@@ -1,5 +1,19 @@
 # IDFA Changelog
 
+## Graph support final defect correction (2026-11-30)
+
+- Fixed undefined `values` in `RelationshipBuilder.incremental()`: initialized
+  before the `affected_keys` conditional so artifacts without extracted
+  entities still follow the incremental path.
+- Migration 023 now deduplicates exact artifact/evidence support rows (earliest
+  `created_at`, tie-broken by lowest id) before adding unique constraints, so it
+  is safe on existing databases.
+- Added `ck_rel_support_single_source` CHECK constraint (artifact XOR evidence)
+  to the `RelationshipSupport` model and migration 024 (not executed).
+- PROJECT_STATE.yaml head reconciled; obsolete GitHub publication blocker
+  removed after verifying commit 2fb0f48 is in no remote branch and the release
+  tree is free of AURORA-SPLIT/*.img files.
+
 ## Graph support integrity (2026-11-30)
 
 - Split support maintenance into `populate_support_full()` (backfill) and

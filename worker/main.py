@@ -3020,12 +3020,7 @@ async def analyze_cloud_passage(request: Request):
     if not WORKER_AUTH_ENABLED:
         raise HTTPException(status_code=401, detail="Worker authentication required")
     passage = await read_cloud_passage(request)
-    try:
-        from app.analysis.provider_budget import provider_slot
-        slot = provider_slot(f"cloud:{passage.connection_id}")
-    except Exception:
-        slot = _cloud_passage_slot()
-    async with slot:
+    async def action():
         # Verify consent immediately before transmission.
         try:
             provider = _load_cloud_evidence_config(
@@ -3044,10 +3039,20 @@ async def analyze_cloud_passage(request: Request):
         except ConsentError as exc:
             raise _deny_cloud(str(exc)) from None
 
-        reply = await call_cloud_evidence_provider(
+        return await call_cloud_evidence_provider(
             provider.base_url, provider.api_key,
             model=passage.model, passage_id=passage.passage_id, text=passage.text, task=passage.task,
         )
+
+    try:
+        from app.analysis.provider_budget import LeaseLostError, with_lease
+
+        reply = await with_lease(f"cloud:{passage.connection_id}", action)
+    except LeaseLostError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    except ImportError:
+        async with _cloud_passage_slot():
+            reply = await action()
     return {"reply": reply}
 
 

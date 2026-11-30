@@ -11,6 +11,13 @@ or the planner fails/returns an invalid plan, a deterministic bounded fallback
 plan is used so investigation is still possible without a model round-trip.
 The model never receives SQL/shell/filesystem capabilities: it may only name
 one of the registered read-only tools with validated arguments.
+
+Exact capability: this is a one-shot tool-selection plan plus at most two
+bounded model-directed follow-up rounds (``max_requests - 1``, capped at 2).
+It is NOT iterative autonomous reasoning: there is no persistent belief state,
+no open-ended tool loop, no self-generated goals and no ability to revise the
+original question. All bounds (steps, tool calls, timeout, context characters)
+are enforced by ``AgentBounds``.
 """
 from __future__ import annotations
 
@@ -41,7 +48,11 @@ class ToolCall:
 
 
 class InvestigationAgent:
-    """Run a bounded, model-directed retrieval for one question."""
+    """Run bounded, model-directed retrieval for one question.
+
+    Capability is one planning round plus at most two bounded follow-up rounds;
+    this is not fully iterative autonomous reasoning. See module docstring.
+    """
 
     def __init__(self, session, case_id: int, bounds: AgentBounds | None = None):
         self.session = session
@@ -433,20 +444,16 @@ class InvestigationAgent:
             notes_chars += len(payload)
             self.context_notes.append({"tool": tool, "result": result})
 
-        calls = self.plan(question, planner)
-        if expand_graph and not any(c.name == "graph_expand" for c in calls):
-            calls.append(ToolCall("graph_expand", {"seed_pks": [], "limit": 25}))
-
-        for call in calls:
+        def run_call(call: ToolCall) -> None:
             if not self._budget_ok():
-                break
+                return
             if call.name == "graph_expand" and not call.arguments.get("seed_pks"):
                 call.arguments["seed_pks"] = [it["_artifact"].id for it in items[:5]]
             try:
                 result = self._invoke_tool(call)
             except Exception as exc:
                 add_note(call.name, {"error": str(exc)})
-                continue
+                return
             self.executed_plan.append(call.name)
             if call.name == "exact_artifact_refs":
                 from app.artifacts.models import Artifact
@@ -460,7 +467,7 @@ class InvestigationAgent:
                         artifact = self.session.get(Artifact, hit["artifact_id"])
                     add_artifact(artifact, score=hit.get("score"), chunk_index=hit.get("chunk_index"),
                                  source=hit.get("source"))
-            elif call.name in {"artifact_inspect"}:
+            elif call.name == "artifact_inspect":
                 from app.artifacts.models import Artifact
                 if isinstance(result, dict) and result.get("artifact_pk") is not None:
                     add_artifact(self.session.get(Artifact, result["artifact_pk"]), source="artifact inspection")
@@ -471,6 +478,42 @@ class InvestigationAgent:
                     add_artifact(self.session.get(Artifact, pk), source="graph expansion")
             else:
                 add_note(call.name, result)
+
+        calls = self.plan(question, planner)
+        if expand_graph and not any(c.name == "graph_expand" for c in calls):
+            calls.append(ToolCall("graph_expand", {"seed_pks": [], "limit": 25}))
+        for call in calls:
+            run_call(call)
+
+        # One bounded model-directed follow-up round. This is a second plan
+        # step, not open-ended reasoning: at most max_requests-1 extra planner
+        # calls, no tool repeated, and the step/timeout/tool-call bounds still
+        # apply. The deterministic fallback never enters this loop.
+        follow_ups = max(0, min(int(self.bounds.max_requests) - 1, 2))
+        if planner is not None and not self.planning_error and follow_ups:
+            for _ in range(follow_ups):
+                if not self._budget_ok() or len(items) >= max_artifacts:
+                    break
+                observed = {
+                    "question": question,
+                    "tools_already_run": sorted(set(self.executed_plan)),
+                    "artifacts_found": len(items),
+                    "observation_kinds": sorted({note.get("tool") for note in self.context_notes}),
+                }
+                try:
+                    follow_up = self._parse_plan(planner(
+                        "Follow-up planning. Return only JSON tool calls. Do not repeat "
+                        "tools already run. " + json.dumps(observed, ensure_ascii=False),
+                        self.tool_catalog(),
+                    ))
+                except Exception as exc:
+                    self.planning_error = str(exc)
+                    break
+                fresh = [call for call in follow_up if call.name not in self.executed_plan]
+                if not fresh:
+                    break
+                for call in fresh[: self.bounds.max_steps]:
+                    run_call(call)
 
         # Keep the configured model budget visible to the prompt builder.
         self.bounds.context_chars = min(

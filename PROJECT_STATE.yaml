@@ -15,6 +15,14 @@ current:
   branch: release/idfa-desktop
   head: 82e5771c5222a6254ea6b36c6f654efd263e9148
   working_tree: dirty
+  commit_convention:
+    implementation_commit: 82e5771c5222a6254ea6b36c6f654efd263e9148
+    prior_state_reconciliation_commit: 0f5ded90e981945af7b120f9c19ab506053ac0f5
+    current_release_head: 82e5771c5222a6254ea6b36c6f654efd263e9148
+    note: 'head and current_release_head identify the audited implementation
+      commit. The state reconciliation commit for this freeze-preparation task
+      is the published commit containing this block; its full SHA is reported
+      in the final handoff and verified with local/remote rev-parse.'
   reconciled: true
   active_task: P12-02
   next_eligible_task: P12-03

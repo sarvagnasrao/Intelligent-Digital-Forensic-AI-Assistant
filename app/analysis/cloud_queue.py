@@ -106,21 +106,16 @@ def authorized_selection(session: Session, case_id: int, *, required: bool = Fal
         if required:
             raise CloudAnalysisError("Enable cloud evidence analysis in Settings first.")
         return None
-    authorized = session.scalar(
-        select(Case.id)
-        .join(User, User.id == Case.cloud_ai_consent_by_id)
-        .where(
-            Case.id == case_id,
-            Case.archived_at.is_(None),
-            Case.status != "closed",
-            Case.cloud_ai_consent_at.is_not(None),
-            Case.cloud_evidence_scope == cloud_evidence_scope(selection),
-            User.is_active.is_(True),
-        )
-    )
-    if not authorized:
-        if required:
-            raise CloudAnalysisError("Authorize the selected cloud model for evidence in this case.")
+    from app.analysis.cloud_authorization import authorize_destination
+
+    if not authorize_destination(
+        session,
+        case_id,
+        connection_id=selection["connection_id"],
+        endpoint=selection["endpoint"],
+        model=selection["model"],
+        required=required,
+    ):
         return None
     return selection
 
@@ -580,21 +575,27 @@ class CloudAnalysisRun:
         """
         import asyncio
         from app.analysis.cloud_scheduler import pace_request
-        from app.analysis.provider_budget import provider_slot
+        from app.analysis.provider_budget import LeaseLostError, with_lease
         provider_key = f"cloud:{self.selection.get('connection_id', 'default')}"
         case_id = self.job.case_id
         selection = self.selection
 
         async def one(text: str, passage_id: str):
-            async with provider_slot(provider_key):
+            async def action():
                 await pace_request(provider_key)
                 try:
-                    return passage_id, await submit_passage(
+                    return await submit_passage(
                         get_config(), case_id=case_id, selection=selection,
                         passage_id=passage_id, text=text,
                     )
                 except CloudAnalysisError as exc:
-                    return passage_id, exc
+                    return exc
+
+            try:
+                result = await with_lease(provider_key, action)
+            except LeaseLostError as exc:
+                return passage_id, CloudAnalysisError(str(exc))
+            return passage_id, result
 
         tasks = [asyncio.create_task(one(text, pid)) for _, _, text, pid in items]
 

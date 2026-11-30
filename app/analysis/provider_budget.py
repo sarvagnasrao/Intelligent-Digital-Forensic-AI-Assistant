@@ -12,13 +12,39 @@ import sqlite3
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
 
 from app.config import get_config
 
 _RESERVATION_TTL_SECONDS = 120
+
+
+class LeaseLostError(RuntimeError):
+    """The provider lease is no longer valid; transmission must stop."""
+
+
+@dataclass
+class LeaseHealth:
+    """Shared signal between the renewal task and the owning provider request."""
+
+    healthy: bool = True
+    reason: str | None = None
+    event: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def mark_unhealthy(self, reason: str) -> None:
+        if self.healthy:
+            self.healthy = False
+            self.reason = reason
+            self.event.set()
+
+    def check(self) -> None:
+        if not self.healthy:
+            raise LeaseLostError(self.reason or "Provider reservation lease is no longer valid")
+
+    async def wait_unhealthy(self) -> None:
+        await self.event.wait()
 
 
 def _database_path() -> Path | None:
@@ -109,6 +135,27 @@ def renew_slot(owner: str, ttl_seconds: int = _RESERVATION_TTL_SECONDS) -> bool:
         return False
 
 
+def lease_exists(owner: str) -> bool:
+    """True when the owner's reservation row still exists and is unexpired."""
+    path = _database_path()
+    if path is None or not path.exists():
+        return False
+    try:
+        conn = sqlite3.connect(str(path), timeout=5.0)
+        try:
+            row = conn.execute(
+                "SELECT expires_at FROM cloud_slot_reservations WHERE owner_id = ?",
+                (owner,),
+            ).fetchone()
+            if row is None:
+                return False
+            return str(row[0]) >= _now().isoformat()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
 def active_count(provider_key: str) -> int:
     path = _database_path()
     if path is None or not path.exists():
@@ -144,13 +191,22 @@ def _table_exists() -> bool:
 
 
 @asynccontextmanager
-async def provider_slot(provider_key: str, *, max_wait: float = 30.0):
+async def provider_slot(
+    provider_key: str, *, max_wait: float = 30.0, health: LeaseHealth | None = None
+):
     """Reserve a cross-process provider slot with bounded fair waiting and
-    automatic lease renewal while the slot is held."""
+    automatic lease renewal while the slot is held.
+
+    ``health`` is shared with the owning request: if renewal fails, ownership is
+    lost, the lease expires or the shared database disappears, it is marked
+    unhealthy and its event is set so an in-flight request can stop instead of
+    transmitting under an unverified lease.
+    """
     limit = max(1, min(int(get_config().analysis.cloud_max_concurrency or 2), 8))
     deadline = time.monotonic() + max_wait
     owner = None
     renew_task = None
+    health = health or LeaseHealth()
     try:
         while True:
             owner = reserve_slot(provider_key, limit)
@@ -167,22 +223,37 @@ async def provider_slot(provider_key: str, *, max_wait: float = 30.0):
             await asyncio.sleep(0.25)
         # Start lease renewal background task.
         async def _renew():
-            # A single transient SQLite failure must not permanently stop lease
-            # renewal. Retry a bounded number of times and keep blocking calls
-            # off the event loop.
+            # A single transient SQLite failure must not silently stop renewal.
+            # Retry a bounded number of times, then mark the shared lease
+            # unhealthy so the owning request stops instead of transmitting
+            # under an expired or unverified reservation.
             failures = 0
             while True:
                 await asyncio.sleep(max(1, _RESERVATION_TTL_SECONDS // 3))
                 try:
                     renewed = await asyncio.to_thread(renew_slot, owner)
-                except Exception:  # noqa: BLE001 - renewal must never crash the run
+                except Exception:  # noqa: BLE001 - reported via lease health
                     renewed = False
                 if renewed:
                     failures = 0
                     continue
                 failures += 1
-                if failures >= 3:
-                    break
+                if failures < 3:
+                    continue
+                try:
+                    table_ok = await asyncio.to_thread(_table_exists)
+                    owns_lease = await asyncio.to_thread(lease_exists, owner)
+                except Exception:  # noqa: BLE001 - reported via lease health
+                    table_ok, owns_lease = False, False
+                if not table_ok:
+                    reason = "shared provider reservation database is unavailable"
+                elif not owns_lease:
+                    reason = "provider reservation ownership was lost or expired"
+                else:
+                    reason = "provider reservation lease renewal repeatedly failed"
+                health.mark_unhealthy(reason)
+                return
+
         renew_task = asyncio.ensure_future(_renew())
         yield owner
     finally:
@@ -190,3 +261,29 @@ async def provider_slot(provider_key: str, *, max_wait: float = 30.0):
             renew_task.cancel()
         if owner is not None:
             release_slot(owner)
+
+
+async def with_lease(provider_key: str, action, *, max_wait: float = 30.0):
+    """Run ``action`` only while its provider lease stays healthy.
+
+    The action is cancelled as soon as the renewal task reports lost
+    ownership, expiry, repeated renewal failure or database unavailability.
+    The reservation is always released by ``provider_slot``'s finally block.
+    """
+    health = LeaseHealth()
+    async with provider_slot(provider_key, max_wait=max_wait, health=health):
+        health.check()
+        task = asyncio.ensure_future(action())
+        watcher = asyncio.ensure_future(health.wait_unhealthy())
+        try:
+            done, _ = await asyncio.wait(
+                {task, watcher}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if watcher in done and task not in done:
+                task.cancel()
+                raise LeaseLostError(health.reason or "Provider lease lost during transmission")
+            return await task
+        finally:
+            watcher.cancel()
+            if not task.done():
+                task.cancel()

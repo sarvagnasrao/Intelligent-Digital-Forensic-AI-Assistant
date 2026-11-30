@@ -1,5 +1,21 @@
 # IDFA Changelog
 
+## Implementation freeze preparation (2026-11-30)
+
+- Cloud embeddings now use the same destination-scoped consent contract as
+  cloud passage analysis (`authorize_destination` in
+  `app/analysis/cloud_authorization.py`): active case, active authorizing user,
+  explicit consent, exact connection/endpoint/model scope, no silent fallback.
+- Provider reservations expose a shared `LeaseHealth` signal; lost ownership,
+  expiry, repeated renewal failure or shared-database loss stops in-flight
+  transmission and releases the reservation.
+- `InvestigationAgent` documentation now states its exact capability: one
+  model-directed plan plus at most two bounded follow-up rounds, not iterative
+  autonomous reasoning; deterministic fallback preserved.
+- Commit convention documented in PROJECT_STATE.yaml, docs/TASKS.md and this
+  changelog: implementation commit `82e5771c…`, prior state-only commit
+  `0f5ded90…`, final published HEAD verified in the handoff.
+
 ## Final implementation sprint (2026-11-30)
 
 - `InvestigationAgent` now has a real tool registry, a model-directed planner

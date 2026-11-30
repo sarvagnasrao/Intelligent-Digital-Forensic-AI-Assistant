@@ -24,6 +24,7 @@ Reconciled 2026-11-27 for `improvement/gui-polish` @ `9ff5fb9f5123fa77fce7980684
 | `app/ui/pages/audit_page.py`, `global_audit_page.py` | Hash-chain verification controls |
 | `app/ui/pages/reports_page.py` | Report hash verification control |
 | `migrations/versions/019..024` | Outstanding revisions (not executed) |
+| `docs/MIGRATION_INVENTORY.md` | Consolidated 001–024 revision, cleanup and downgrade inventory |
 
 ## Runtime entry points
 

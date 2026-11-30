@@ -9,6 +9,17 @@ IDs; append new ones with a decision entry in `docs/DECISIONS.md`.
 only as a documentation-phase label in `docs/TASKS.md`; it is not a registered
 task and is not counted.
 
+## Commit convention (implementation freeze)
+
+- **Implementation commit**: `82e5771c5222a6254ea6b36c6f654efd263e9148` —
+  production source changes of the final implementation sprint.
+- **Prior state-reconciliation commit**: `0f5ded90e981945af7b120f9c19ab506053ac0f5`
+  — PROJECT_STATE head update only.
+- **Current release HEAD**: `PROJECT_STATE.yaml` records the audited
+  implementation commit as `current.head`; the published SHA of the
+  freeze-preparation state commit is reported in the final handoff and verified
+  with `git rev-parse` locally and on `origin/release/idfa-desktop`.
+
 Statuses below are **implementation** statuses from source inspection only.
 Verification remains unauthorized (`testing_authorized: false`), so no task is
 marked accepted from code presence alone.

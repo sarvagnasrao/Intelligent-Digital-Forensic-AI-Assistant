@@ -30,6 +30,7 @@ class CaseService:
         priority: str,
         created_by: User,
         assignee_id: int | None = None,
+        status: str = "open",
     ) -> Case:
         """Create a new case for an active investigator or administrator."""
         actor = self.session.get(User, created_by.id) if created_by is not None else None
@@ -50,7 +51,8 @@ class CaseService:
             priority=priority,
             created_by_id=created_by.id,
             assignee_id=assignee.id if assignee else None,
-            status="open",
+            status=status,
+            closed_at=datetime.now(timezone.utc) if status == "closed" else None,
         )
         self.session.add(case)
         self.session.flush()

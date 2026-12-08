@@ -47,7 +47,7 @@ def test_an_investigator_can_create_a_case(qt_app, database, monkeypatch):
         def get_data(self):
             return {
                 "case_id": "CASE-2026-009", "title": "Mine", "description": "",
-                "objective": "", "priority": "medium", "assignee_id": None,
+                "objective": "", "priority": "medium", "assignee_id": None, "status": "open",
             }
 
     failures: list[str] = []

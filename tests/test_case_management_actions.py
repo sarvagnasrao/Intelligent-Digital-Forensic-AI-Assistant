@@ -197,3 +197,59 @@ def test_export_case_writes_a_readable_json_file(case_page, monkeypatch, tmp_pat
     assert payload["exported_at"]
     for key in ("evidence", "examinations", "artifacts", "findings"):
         assert isinstance(payload[key], list)
+
+
+def test_view_details_opens_and_names_the_creator(case_page, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QLabel
+
+    page, _session, _user, case = case_page
+    shown: list[str] = []
+    monkeypatch.setattr(
+        QDialog, "exec",
+        lambda dialog: shown.extend(label.text() for label in dialog.findChildren(QLabel)) or 0,
+    )
+
+    page._view_case_details(case)
+
+    assert "Created By" in shown
+    assert "Admin" in shown
+
+
+def test_refresh_shows_a_change_saved_by_another_session(case_page):
+    from app.cases.service import CaseService
+    from app.db.session import session_scope
+
+    page, _session, _user, case = case_page
+    page.refresh()
+
+    # The Edit dialog saves through its own session, exactly like this.
+    with session_scope() as other:
+        CaseService(other).update_case(case.id, status="on_hold")
+    page.refresh()
+
+    assert page.stat_cards["on_hold"].value_label.text() == "1"
+
+
+def test_new_case_keeps_the_chosen_status(case_page, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QMessageBox
+    from sqlalchemy import select
+
+    from app.auth.models import Case
+    from app.ui.pages.case_management_page import NewCaseDialog
+
+    page, session, _user, _case = case_page
+
+    def fill(dialog):
+        dialog.case_id_edit.setText("CASE-0002")
+        dialog.title_edit.setText("Held from the start")
+        dialog.status_combo.setCurrentText("closed")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(NewCaseDialog, "exec", fill)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
+
+    page._on_new_case()
+
+    made = session.execute(select(Case).where(Case.case_id == "CASE-0002")).scalar_one()
+    assert made.status == "closed"
+    assert made.closed_at is not None

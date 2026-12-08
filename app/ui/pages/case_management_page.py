@@ -540,6 +540,9 @@ class CaseManagementPage(ResponsivePage):
         if not self.case_service or not self.current_user:
             return
 
+        # Edits are saved through other sessions; drop what this one remembers.
+        self.case_service.session.expire_all()
+
         # Update stats
         stats = self.case_service.get_case_stats(self.current_user)
         self.stat_cards["total"].set_value(str(stats["total"]))
@@ -750,6 +753,7 @@ class CaseManagementPage(ResponsivePage):
                         objective=data["objective"],
                         priority=data["priority"],
                         created_by=self.current_user,
+                        status=data["status"],
                         # Investigators cannot assign other users from the
                         # create form; administrators retain assignment control.
                         assignee_id=data["assignee_id"] if is_admin else None,
@@ -885,7 +889,7 @@ class CaseManagementPage(ResponsivePage):
             ("Assignee", case.assignee.full_name if case.assignee else "Unassigned"),
             ("Created", format_local_date(case.created_at) if case.created_at else "—"),
             ("Last Updated", format_local_date(case.updated_at) if case.updated_at else "—"),
-            ("Created By", case.created_by.full_name if case.created_by else "Unknown"),
+            ("Created By", case.creator.full_name if case.creator else "Unknown"),
         ]
 
         for label, value in fields:

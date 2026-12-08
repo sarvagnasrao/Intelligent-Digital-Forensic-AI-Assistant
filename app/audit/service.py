@@ -61,13 +61,17 @@ class AuditService:
         self.session.flush()
         return event
 
-    def log_login(self, user: User, success: bool, ip: str | None = None) -> AuditEvent:
+    def log_login(
+        self, user: User | None, success: bool, ip: str | None = None,
+        username: str | None = None,
+    ) -> AuditEvent:
         return self.log_event(
             event_type="auth",
             action="login",
             result="success" if success else "failure",
             user=user,
-            details={"username": user.username} if user else None,
+            # Kept for unknown accounts too, so guessing attempts are visible.
+            details={"username": (username or (user.username if user else ""))[:64]},
             error_message=None if success else "Invalid credentials",
             ip_address=ip,
         )

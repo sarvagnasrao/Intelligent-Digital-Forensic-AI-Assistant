@@ -54,6 +54,12 @@ class CaseService:
         )
         self.session.add(case)
         self.session.flush()
+        from app.audit.service import AuditService
+
+        AuditService(self.session).log_case_create(
+            actor, case.id,
+            {"case_reference": case.case_id, "title": title, "priority": priority},
+        )
         return case
 
     def get_case_by_id(self, case_id: int) -> Case | None:

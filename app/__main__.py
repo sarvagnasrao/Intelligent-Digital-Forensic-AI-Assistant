@@ -126,6 +126,7 @@ def show_login(session_factory) -> User | None:
                 session.commit()
                 authenticated_user = user
                 return True, user
+            session.commit()  # keep the audit record of the failed attempt
         return False, None
 
     login_dialog = LoginDialog()

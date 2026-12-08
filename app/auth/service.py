@@ -134,10 +134,14 @@ class AuthService:
         return self.session.execute(select(User).where(User.email == email)).scalar_one_or_none()
 
     def authenticate_user(self, username: str, password: str) -> User | None:
+        from app.audit.service import AuditService
+
         user = self.get_user_by_username(username)
-        if not user or not user.is_active:
-            return None
-        if not self.verify_password(password, user.password_hash):
+        accepted = bool(
+            user and user.is_active and self.verify_password(password, user.password_hash)
+        )
+        AuditService(self.session).log_login(user, accepted, username=username)
+        if not accepted:
             return None
         # Existing installations keep their accounts: a successful login is
         # the safest opportunity to migrate their legacy salted SHA-256 hash.

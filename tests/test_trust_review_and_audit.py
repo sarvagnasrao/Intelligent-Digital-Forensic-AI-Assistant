@@ -1,12 +1,10 @@
-"""Verification needs support, and logins, case creation and searches are audited."""
+"""A finding can be verified only when evidence still in the case supports it."""
 from __future__ import annotations
 
-import json
+from datetime import UTC
 
 import pytest
-from sqlalchemy import select
 
-from app.audit.models import AuditEvent
 from app.auth.models import Case, User
 from app.evidence.models import Evidence
 from app.findings.models import FindingStatus
@@ -38,9 +36,9 @@ def test_verifying_needs_supporting_active_evidence(session, how, support):  # n
             finding.id, artifact.id, relevance=relevance, actor=user
         )
     if support == "removed":
-        from datetime import datetime, timezone
+        from datetime import datetime
 
-        session.query(Evidence).one().removed_at = datetime.now(timezone.utc)
+        session.query(Evidence).one().removed_at = datetime.now(UTC)
         session.flush()
 
     if support == "supports":

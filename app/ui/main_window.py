@@ -775,6 +775,16 @@ class NavigationController(QObject):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
+        if self._current_user is not None:
+            try:
+                from app.audit.service import AuditService
+                from app.db.session import session_scope
+
+                with session_scope() as session:
+                    AuditService(session).log_logout(self._current_user)
+            except Exception:
+                # Never trap someone in a signed-in session over a log write.
+                logging.getLogger(__name__).warning("Logout was not audited", exc_info=True)
         self._current_user = None
         # The runner lives on the case shell; without this it kept polling for
         # the signed-out case every four seconds.

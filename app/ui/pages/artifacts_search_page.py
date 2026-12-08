@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import re
 import shutil
@@ -49,8 +50,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from sqlalchemy.orm import Session
 
 from app.artifacts.models import Artifact, ArtifactType
+from app.audit.service import AuditService
 from app.config import get_config
 from app.ui import qt_threads
 from app.ui.base import CaseContext, ResponsivePage
@@ -1234,6 +1237,22 @@ class ArtifactsSearchPage(ResponsivePage):
 
         date_from, date_to = self._date_range()
 
+        # Captured now: the user or case may change before the search returns.
+        getter = getattr(self.nav, "get_current_user", None)
+        self._active_audit = (
+            self.case_context.case_id,
+            getter() if callable(getter) else None,
+            {
+                "query": query,
+                "mode": mode,
+                "type": artifact_type.value if artifact_type else None,
+                "date_from": date_from.isoformat() if date_from else None,
+                "date_to": date_to.isoformat() if date_to else None,
+                "regex": self.regex_check.isChecked() and mode != "Semantic",
+                "evidence_id": self.evidence_filter.currentData(),
+            },
+        )
+
         # Show progress
         self.progress_bar.show()
         self.search_btn.setEnabled(False)
@@ -1271,12 +1290,43 @@ class ArtifactsSearchPage(ResponsivePage):
         self.progress_bar.hide()
 
     def _deliver_search_results(self, results: list[dict]):
+        # Audited even when superseded: the search still ran.
+        extra = {"results": len(results)}
+        if self._active_audit[2]["mode"] == "Hybrid":
+            warning = getattr(self.search_service, "last_warning", None)
+            if warning:
+                extra["warning"] = warning
+        audited = self._audit_search("success", extra)
         if self._active_generation == self._search_generation:
             self._on_search_finished(results)
+            if not audited:
+                self.result_summary.setText(
+                    f"{self.result_summary.text()}\n⚠️ This search was not written "
+                    "to the audit trail."
+                )
 
     def _deliver_search_error(self, error: str):
+        self._audit_search("failure", {}, error)
         if self._active_generation == self._search_generation:
             self._on_search_error(error)
+
+    def _audit_search(self, result: str, extra: dict, error: str | None = None) -> bool:
+        """Record one search in its own session, away from the worker threads."""
+        session = getattr(self.search_service, "session", None)
+        if session is None:
+            return True  # nothing is stored behind this search service
+        case_id, user, details = self._active_audit
+        try:
+            with Session(session.get_bind()) as audit_session:
+                AuditService(audit_session).log_event(
+                    event_type="search", action="search", result=result, user=user,
+                    case_id=case_id, details={**details, **extra}, error_message=error,
+                )
+                audit_session.commit()
+        except Exception:
+            logging.getLogger(__name__).warning("Search was not audited", exc_info=True)
+            return False
+        return True
 
     def _search_thread_finished(self):
         self._search_active = False

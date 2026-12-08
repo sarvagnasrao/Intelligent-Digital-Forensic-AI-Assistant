@@ -622,8 +622,13 @@ class FindingsPage(ResponsivePage):
                 status=FindingStatus(status_text) if status_text else None,
                 origin=FindingOrigin(origin_text) if origin_text else None,
             )
+            # The timed auto-refresh lands here: keep the finding being read.
+            open_rows = self.table_view.selectionModel().selectedRows()
+            open_item = self.table_model.item(open_rows[0].row(), 0) if open_rows else None
+            open_ref = open_item.text() if open_item else None
             self.table_model.populate(findings)
             self._show(None)
+            self._select(open_ref)
         except Exception as exc:
             QMessageBox.warning(self, "Could not load findings", str(exc))
 
@@ -764,6 +769,9 @@ class FindingsPage(ResponsivePage):
 
     def _refresh_selection(self, finding_ref: str):
         self.refresh()
+        self._select(finding_ref)
+
+    def _select(self, finding_ref: str | None):
         for row in range(self.table_model.rowCount()):
             if self.table_model.item(row, 0).text() == finding_ref:
                 self.table_view.selectRow(row)

@@ -234,3 +234,16 @@ def test_identity_picker_excludes_removed_and_other_case_evidence(finding_page, 
     page._on_new_identity()
     assert len(seen) == 1
     assert artifact.artifact_id in seen[0] and "Evidence E-1 — disk" in seen[0]
+
+
+def test_automatic_refresh_keeps_the_open_finding(finding_page):
+    page, session, case, user, _artifact, _ = finding_page
+    first = page.finding_service.create_finding(case.id, "First", "text", user)
+    page.finding_service.create_finding(case.id, "Second", "text", user)
+    session.commit()
+    page._refresh_selection(first.finding_id)
+
+    page.refresh()  # what the timed auto-refresh calls
+
+    assert page._selected_finding().id == first.id
+    assert page.detail_pane.edit_btn.isEnabled()

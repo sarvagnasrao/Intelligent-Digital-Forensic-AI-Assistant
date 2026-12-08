@@ -61,7 +61,7 @@ from app.evidence.models import (
 )
 from app.evidence.service import EvidenceService
 from app.ui import qt_threads
-from app.ui.base import CaseContext, ResponsivePage
+from app.ui.base import CaseContext, ResponsivePage, file_tag
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
 from app.util.time import format_local_date
@@ -1511,6 +1511,10 @@ class EvidencePage(ResponsivePage):
     def _apply_filters(self):
         visible = self._visible_evidence()
         self.table_model.populate(visible, self._file_states)
+        # Rows added to a table already on screen do not resize its columns.
+        self.table_view.horizontalHeader().resizeSections(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
         if not self._all_evidence:
             self.empty_hint.setText(
                 "No evidence registered yet. Use Register Evidence to add an item."
@@ -2243,10 +2247,11 @@ class EvidencePage(ResponsivePage):
         user = self._require_writer()
         if user is None:
             return
+        tag = file_tag(self.case_context.case_id_str, self.case_context.case_id)
         path, selected_filter = QFileDialog.getSaveFileName(
             self,
             "Export evidence manifest",
-            f"evidence_manifest_{self.case_context.case_id_str}.csv",
+            f"evidence_manifest_{tag}.csv",
             "CSV file (*.csv);;JSON file (*.json)",
         )
         if not path:

@@ -604,9 +604,9 @@ class ExaminationPage(ResponsivePage):
 
         try:
             evidence_id = self.evidence_combo.currentData()
-            jobs = (
-                self.exam_service.list_jobs(self.case_context.case_id, evidence_id=evidence_id)
-                if evidence_id is not None else []
+            # With nothing selected, the history covers the whole case.
+            jobs = self.exam_service.list_jobs(
+                self.case_context.case_id, evidence_id=evidence_id
             )
             self._jobs = list(jobs or [])
             self.jobs_table.selectionModel().blockSignals(True)
@@ -643,6 +643,12 @@ class ExaminationPage(ResponsivePage):
             None,
         )
         verified = selected_evidence is not None and self._is_verified_evidence(selected_evidence)
+        # Retrying depends on the job's own evidence, which need not be selected.
+        job_evidence = next(
+            (item for item in self._evidence_list if job and item.id == job.evidence_id),
+            None,
+        )
+        job_verified = job_evidence is not None and self._is_verified_evidence(job_evidence)
         running = job is not None and job.status == JobStatus.RUNNING
         progress_message = (job.progress_message or "").lower() if job else ""
         paused = progress_message.startswith("paused")
@@ -652,7 +658,7 @@ class ExaminationPage(ResponsivePage):
         self.new_job_btn.setEnabled(verified and not self._starting)
         self.start_btn.setEnabled(
             not self._starting
-            and verified
+            and job_verified
             and job is not None
             and job.status in (
                 JobStatus.PENDING,

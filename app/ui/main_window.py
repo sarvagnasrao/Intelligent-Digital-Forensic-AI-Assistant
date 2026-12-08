@@ -560,7 +560,7 @@ class CaseShell(QWidget):
                 assignee = updated.assignee.full_name if updated.assignee else "Unassigned"
                 refreshed = CaseContext(
                     updated.id,
-                    f"CASE-{updated.id:04d}",
+                    updated.case_id,
                     updated.title,
                     updated.status,
                     updated.priority,
@@ -688,6 +688,21 @@ class CaseShell(QWidget):
         self._case_services_ready = True
 
 
+def _case_reference(case_id: int) -> str:
+    """The case ID the investigator typed, as shown in the case list."""
+    from app.cases.service import CaseService
+    from app.db.session import session_scope
+
+    try:
+        with session_scope() as session:
+            case = CaseService(session).get_case_by_id(case_id)
+            if case is not None:
+                return case.case_id
+    except Exception:  # a label must never stop a case from opening
+        logging.getLogger(__name__).warning("Could not read the case ID", exc_info=True)
+    return f"CASE-{case_id:04d}"
+
+
 class NavigationController(QObject):
     """Controls navigation between global and case shells."""
 
@@ -732,7 +747,8 @@ class NavigationController(QObject):
         self.global_shell.header.add_notification(title, message, level)
 
     def open_case(self, case_id: int, title: str, status: str, priority: str, investigator: str, *, notify: bool = True):
-        context = CaseContext(case_id, f"CASE-{case_id:04d}", title, status, priority, investigator)
+        reference = _case_reference(case_id)
+        context = CaseContext(case_id, reference, title, status, priority, investigator)
         self.case_shell.set_case_context(context)
         self._stack.setCurrentWidget(self.case_shell)
         self.main_window.statusBar().showMessage(f"Case: {title} ({context.case_id_str})")

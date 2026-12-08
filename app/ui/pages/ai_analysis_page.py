@@ -579,7 +579,7 @@ class StatusStrip(QFrame):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._arrange_status(2 if event.size().width() < 650 else 4 if event.size().width() < 1100 else 8)
+        self._arrange_status(2 if event.size().width() < 650 else 4 if event.size().width() < 1000 else 8)
 
     def set_status(self, service: str, state: str = "unknown",
                    detail: str = "", tooltip: str = ""):
@@ -1451,11 +1451,14 @@ class AIAnalysisPage(ResponsivePage):
         chat_container = QWidget()
         chat_layout = QVBoxLayout(chat_container)
         chat_layout.setContentsMargins(0, 0, 0, 0)
-        chat_layout.setSpacing(Spacing.MD)
+        chat_layout.setSpacing(Spacing.SM)
 
+        # Title and chat actions share a row so the history gets the height.
+        action_row = QHBoxLayout()
         chat_title = QLabel("AI Assistant")
         chat_title.setFont(QFont(Typography.FONT_FAMILY, Typography.HEADING_MD[0], Typography.HEADING_MD[1]))
-        chat_layout.addWidget(chat_title)
+        action_row.addWidget(chat_title)
+        chat_layout.addLayout(action_row)
 
         # Chat history
         self.chat_scroll = QScrollArea()
@@ -1474,8 +1477,8 @@ class AIAnalysisPage(ResponsivePage):
 
         # Keep case-wide options above the composer; the model belongs beside
         # the message it will be used to send.
-        options_column = QVBoxLayout()
-        options_column.setSpacing(Spacing.XS)
+        options_row = QHBoxLayout()
+        options_row.setSpacing(Spacing.MD)
         self.model_combo = ChatModelCombo()
         self.model_combo.setAccessibleName("Chat model")
         self.model_combo.setFixedWidth(180)
@@ -1489,7 +1492,7 @@ class AIAnalysisPage(ResponsivePage):
         self.graph_expansion_check.setToolTip(
             "Include up to 10 active artifacts linked by confirmed entity relationships."
         )
-        options_column.addWidget(self.graph_expansion_check)
+        options_row.addWidget(self.graph_expansion_check)
         self.cloud_consent_check = QCheckBox(
             "Allow this case's evidence text\nto be sent to configured cloud AI"
         )
@@ -1499,8 +1502,9 @@ class AIAnalysisPage(ResponsivePage):
         )
         self.cloud_consent_check.hide()
         self.cloud_consent_check.toggled.connect(self._on_cloud_consent_toggled)
-        options_column.addWidget(self.cloud_consent_check)
-        chat_layout.addLayout(options_column)
+        options_row.addWidget(self.cloud_consent_check)
+        options_row.addStretch(1)
+        chat_layout.addLayout(options_row)
 
         composer = QFrame()
         composer.setObjectName("ChatComposer")
@@ -1549,7 +1553,6 @@ class AIAnalysisPage(ResponsivePage):
         composer_layout.addWidget(self.model_source_hint)
         chat_layout.addWidget(composer)
 
-        action_row = QHBoxLayout()
         action_row.addStretch()
         self.clear_context_btn = QPushButton("Clear Context")
         self.clear_context_btn.setProperty("secondary", True)
@@ -1570,7 +1573,6 @@ class AIAnalysisPage(ResponsivePage):
         self.save_finding_btn.clicked.connect(self._on_save_finding)
         action_row.addWidget(self.save_finding_btn)
 
-        chat_layout.addLayout(action_row)
         splitter.addWidget(chat_container)
 
         # Right: Citations

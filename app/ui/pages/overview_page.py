@@ -266,7 +266,8 @@ class OverviewPage(ResponsivePage):
         self.manual_guidance.setWordWrap(True)
         self.manual_guidance.setProperty("secondaryText", True)
         entry_layout.addWidget(self.manual_guidance)
-        self.manual_entry_button = QPushButton("Open Artifacts & Search")
+        # "&&" draws one ampersand; a single "&" is read as a keyboard shortcut.
+        self.manual_entry_button = QPushButton("Open Artifacts && Search")
         self.manual_entry_button.setProperty("secondary", True)
         self.manual_entry_button.clicked.connect(lambda: self._on_action("artifacts"))
         entry_layout.addWidget(self.manual_entry_button, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -417,12 +418,14 @@ class OverviewPage(ResponsivePage):
         labels = {
             "evidence": "Open Evidence",
             "examination": "Open Examination",
-            "artifacts": "Open Artifacts & Search",
+            "artifacts": "Open Artifacts && Search",
             "entities": "Open Analysis",
             "findings": "Review Findings",
             "reports": "Open Reports",
         }
         self.recommendation_button.setText(labels.get(key, "Open"))
+        # Do not offer the same destination twice.
+        self.manual_entry_button.setVisible(key != "artifacts")
 
     def _on_recommendation(self) -> None:
         self._on_action(getattr(self, "_recommended_action", "evidence"))

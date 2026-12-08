@@ -1,6 +1,8 @@
 """Base UI components for IDFA - Professional Forensic Analysis."""
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
@@ -863,6 +865,13 @@ class ResponsivePage(QWidget):
     def refresh(self):
         """Refresh page data. Override in subclasses."""
         pass
+
+
+def file_tag(reference: str, case_id: int) -> str:
+    """A case reference made safe to use inside a Windows file name."""
+    # The reference is typed by the investigator and may hold slashes or colons.
+    tag = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", reference or "").strip(" .")
+    return tag or f"case-{case_id}"
 
 
 class CaseContext:

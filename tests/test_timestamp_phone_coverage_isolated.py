@@ -60,6 +60,7 @@ def test_timestamp_and_phone_remain_separate_source_backed_leads(
             job = service.enqueue_for_examination(
                 case.id, evidence.id, exam.id,
                 parameters={"llm_enabled": False, "build_relationships": False}, manual=True,
+ created_by=user,
             )
             session.commit()
 
@@ -70,7 +71,7 @@ def test_timestamp_and_phone_remain_separate_source_backed_leads(
                 with monkeypatch.context() as guard:
                     guard.setattr(socket.socket, "connect", reject)
                     guard.setattr(socket.socket, "connect_ex", reject)
-                    return await service.run(job.id)
+                    return await service.run(job.id, user)
 
             assert asyncio.run(run_offline())["ok"]
             entities = session.scalars(

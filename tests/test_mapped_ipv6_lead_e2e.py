@@ -80,6 +80,7 @@ def test_mapped_address_lead_is_source_backed_offline(tmp_path, config_home, mon
                 exam.id,
                 parameters={"llm_enabled": False, "build_relationships": True},
                 manual=True,
+                created_by=user,
             )
             session.commit()
 
@@ -91,7 +92,7 @@ def test_mapped_address_lead_is_source_backed_offline(tmp_path, config_home, mon
 
                     guard.setattr(socket.socket, "connect", reject)
                     guard.setattr(socket.socket, "connect_ex", reject)
-                    return await service.run(job.id)
+                    return await service.run(job.id, user)
 
             assert asyncio.run(run_offline())["ok"]
 

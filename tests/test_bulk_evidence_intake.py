@@ -1,6 +1,13 @@
+"""Bulk and folder intake. It is switched off in the UI, so these wait for it to return;
+test_bulk_intake_disabled_ui.py covers the switched-off behaviour."""
 from pathlib import Path
 
+import pytest
 
+BULK_OFF = pytest.mark.skip(reason="bulk intake disabled pending forensic integrity fixes")
+
+
+@BULK_OFF
 def test_folder_selection_skips_reparse_points(qt_app, tmp_path, monkeypatch):
     import stat
     from types import SimpleNamespace
@@ -26,6 +33,7 @@ def test_folder_selection_skips_reparse_points(qt_app, tmp_path, monkeypatch):
     dialog.deleteLater()
 
 
+@BULK_OFF
 def test_bulk_selection_groups_segments_and_keeps_distinct_paths(qt_app, tmp_path):
     from app.ui.pages.evidence_page import RegisterEvidenceDialog
 
@@ -41,9 +49,8 @@ def test_bulk_selection_groups_segments_and_keeps_distinct_paths(qt_app, tmp_pat
     dialog.deleteLater()
 
 
-def test_bulk_selection_groups_ewf_and_rejects_gaps(qt_app, tmp_path):
-    import pytest
-    from app.evidence.service import EvidenceService
+@BULK_OFF
+def test_bulk_selection_groups_ewf(qt_app, tmp_path):
     from app.ui.pages.evidence_page import RegisterEvidenceDialog
 
     first, second = tmp_path / "disk.E01", tmp_path / "disk.E02"
@@ -52,12 +59,20 @@ def test_bulk_selection_groups_ewf_and_rejects_gaps(qt_app, tmp_path):
     dialog = RegisterEvidenceDialog()
     dialog._set_paths([str(second), str(first)])
     assert dialog.source_paths == [str(first)]
-    second.rename(tmp_path / "disk.E03")
-    with pytest.raises(FileNotFoundError):
-        EvidenceService._split_image_parts(first)
     dialog.deleteLater()
 
 
+def test_split_image_with_a_missing_segment_is_rejected(tmp_path):
+    from app.evidence.service import EvidenceService
+
+    first = tmp_path / "disk.E01"
+    first.write_bytes(b"one")
+    (tmp_path / "disk.E03").write_bytes(b"three")
+    with pytest.raises(FileNotFoundError):
+        EvidenceService._split_image_parts(first)
+
+
+@BULK_OFF
 def test_bulk_thread_commits_each_and_reports_failures(monkeypatch, tmp_path, qt_app):
     from app.db import session as db_session
     from app.ui.pages import evidence_page

@@ -75,6 +75,7 @@ def test_tab_separated_phone_lead_offline(tmp_path, config_home, monkeypatch):
                 exam.id,
                 parameters={"llm_enabled": False, "build_relationships": True},
                 manual=True,
+                created_by=user,
             )
             session.commit()
 
@@ -85,7 +86,7 @@ def test_tab_separated_phone_lead_offline(tmp_path, config_home, monkeypatch):
                 with monkeypatch.context() as guard:
                     guard.setattr(socket.socket, "connect", reject)
                     guard.setattr(socket.socket, "connect_ex", reject)
-                    return await service.run(job.id)
+                    return await service.run(job.id, user)
 
             assert asyncio.run(run_offline())["ok"]
             entities = session.scalars(

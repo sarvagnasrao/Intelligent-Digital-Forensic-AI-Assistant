@@ -132,6 +132,8 @@ def test_logout_stops_the_case_analysis_runner(config_home, data_dir, qt_app, mo
         session.add(case)
         session.commit()
         case_id, case_title = case.id, case.title
+        session.refresh(user)
+        session.expunge(user)
     finally:
         session.close()
 
@@ -142,6 +144,8 @@ def test_logout_stops_the_case_analysis_runner(config_home, data_dir, qt_app, mo
     )
     window = MainWindow()
     try:
+        # The queue only runs for a signed-in investigator.
+        window.nav_controller.set_user(user)
         window.nav_controller.open_case(case_id, case_title, "Open", "Normal", "A")
         runner = window.nav_controller.case_shell._analysis_runner
         assert runner is not None

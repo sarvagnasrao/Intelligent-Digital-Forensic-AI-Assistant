@@ -13,7 +13,7 @@ from app.examination.service import ExaminationService
 
 
 def test_progress_commit_failure_cancels_scan_and_marks_failed(monkeypatch):
-    actor = SimpleNamespace(id=3, role=UserRole.ADMIN)
+    actor = SimpleNamespace(id=3, role=UserRole.ADMIN, is_active=True)
     job = SimpleNamespace(
         id=1, job_id="JOB-TEST", case_id=1, evidence_id=2,
         status=JobStatus.PENDING, operation=ExaminationOperation.FILE_TRAVERSAL,
@@ -21,7 +21,11 @@ def test_progress_commit_failure_cancels_scan_and_marks_failed(monkeypatch):
     )
     evidence = SimpleNamespace(status=EvidenceStatus.REGISTERED, stored_path=None, source_path="missing.img")
     session = MagicMock()
-    session.get.side_effect = [job, evidence, actor]
+    records = {
+        "ExaminationJob": job, "Evidence": evidence, "User": actor,
+        "Case": SimpleNamespace(archived_at=None),
+    }
+    session.get.side_effect = lambda model, _key: records[model.__name__]
     commit_progress = []
 
     def commit():

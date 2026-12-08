@@ -89,13 +89,14 @@ def test_mac_spelling_links_source_artifacts_without_identity_inference(
                 exam.id,
                 parameters={"llm_enabled": False, "build_relationships": True},
                 manual=True,
+                created_by=user,
             )
             session.commit()
 
             async def run_offline():
                 with monkeypatch.context() as guard:
                     guard.setattr(socket.socket, "connect", blocked)
-                    return await service.run(job.id)
+                    return await service.run(job.id, user)
 
             assert asyncio.run(run_offline())["ok"]
             leads = session.scalars(

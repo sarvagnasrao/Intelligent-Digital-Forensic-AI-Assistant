@@ -119,9 +119,10 @@ def test_multiformat_adversarial_leads(tmp_path, config_home, monkeypatch):
                             exam.id,
                             parameters={"llm_enabled": False, "build_relationships": True},
                             manual=True,
+                            created_by=user,
                         )
                         session.commit()
-                        assert (await service.run(job.id))["ok"]
+                        assert (await service.run(job.id, user))["ok"]
 
             asyncio.run(run_jobs())
             names = {artifact.id: name for name, artifact in artifacts.items()}

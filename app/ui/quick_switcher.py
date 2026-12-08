@@ -36,6 +36,7 @@ class QuickSwitcher(QDialog):
         self,
         entries: Sequence[tuple[str, str, str]],
         parent: QWidget | None = None,
+        search_prefix: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("QuickSwitcher")
@@ -45,6 +46,7 @@ class QuickSwitcher(QDialog):
         self.resize(560, 420)
         self.selected_route: str | None = None
         self._entries = list(entries)
+        self._search_prefix = search_prefix
         self._setup_ui()
         self._apply_filter("")
 
@@ -58,14 +60,17 @@ class QuickSwitcher(QDialog):
         title.setObjectName("QuickSwitcherTitle")
         title_row.addWidget(title)
         title_row.addStretch()
-        shortcut = QLabel("Ctrl+Shift+P")
+        shortcut = QLabel("Ctrl+K" if self._search_prefix else "Ctrl+Shift+P")
         shortcut.setObjectName("QuickSwitcherShortcut")
         title_row.addWidget(shortcut)
         layout.addLayout(title_row)
 
         self.search = QLineEdit()
         self.search.setObjectName("QuickSwitcherSearch")
-        self.search.setPlaceholderText("Search pages and tools…")
+        self.search.setPlaceholderText(
+            "Search this case or run a command" if self._search_prefix
+            else "Search pages and tools…"
+        )
         self.search.setAccessibleName("Search navigation destinations")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._apply_filter)
@@ -113,6 +118,11 @@ class QuickSwitcher(QDialog):
             item.setToolTip(description)
             item.setStatusTip(description)
             item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, description)
+            self.results.addItem(item)
+        text = query.strip()
+        if self._search_prefix and text:
+            item = QListWidgetItem(f"Search this case for “{text}”")
+            item.setData(Qt.ItemDataRole.UserRole, f"search:{text}")
             self.results.addItem(item)
         has_results = self.results.count() > 0
         self.results.setVisible(has_results)

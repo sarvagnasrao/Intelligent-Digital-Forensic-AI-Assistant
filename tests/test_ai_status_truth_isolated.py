@@ -65,7 +65,7 @@ def test_embedding_action_only_for_confirmed_missing_local(monkeypatch):
     strip = StatusStrip()
     owner = SimpleNamespace(_case_id=1, status_strip=strip,
                             status_hint=SimpleNamespace(setText=lambda _: None),
-                            _status_summary=lambda _: "")
+                            _status_summary=lambda _: "", _emit_ai_state=lambda: None)
     AIAnalysisPage._on_status_checked(owner, {"case_id": 1, "Embedding": missing})
     assert not strip.download_embedding_btn.isHidden()
     AIAnalysisPage._on_status_checked(owner, {"case_id": 1, "Embedding": cloud["Embedding"]})

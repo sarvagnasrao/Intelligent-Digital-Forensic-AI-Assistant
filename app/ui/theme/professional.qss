@@ -1318,6 +1318,8 @@ QFrame#CaseRail QLabel#RailDot { color: @brass; background: transparent; }
 QFrame#CaseRail QToolButton#RailMark { border: 1px solid @brass; color: @brass; font-weight: 700; }
 QFrame#CaseRail QToolButton::menu-indicator { image: none; width: 0; }
 QFrame#CaseTopBar { background: @bg-secondary; border-bottom: 1px solid @border-default; }
+QFrame#CaseTopBar QToolButton { background: transparent; border: none; padding: 2px 6px; min-width: 0; }
+QFrame#CaseTopBar QToolButton::menu-indicator { image: none; width: 0; }
 QPushButton#SealChip, QLabel#AIChip { border-radius: 8px; padding: 0 12px; min-height: 28px; }
 QPushButton#SealChip[tone="good"] { background: @seal-bg; border: 1px solid @seal-border; color: @good; }
 QPushButton#SealChip[tone="bad"] { background: @error-bg; border: 1px solid @bad; color: @bad; }

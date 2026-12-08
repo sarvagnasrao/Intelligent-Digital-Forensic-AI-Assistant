@@ -44,24 +44,3 @@ def test_artifact_actions_only_appear_with_a_selected_record(qt_app):
     assert pane.delete_button.isHidden()
     assert pane.content_text.toPlainText() == ""
     pane.deleteLater()
-
-
-def test_case_header_keeps_long_identity_within_available_width(qt_app):
-    from app.ui.base import CaseHeaderBar
-
-    header = CaseHeaderBar()
-    title = "Evidence review for a long investigation title " * 8
-    header.set_case_context("CASE-2026-001", title, "on_hold", "high", "Investigator name " * 8)
-    header.resize(760, 80)
-    header.show()
-    qt_app.processEvents()
-    assert header.width() == 760
-    assert title.strip() in header.case_id_label.text()
-    assert title.strip() in header.case_id_label.toolTip()
-    assert header.case_id_label.fontMetrics().horizontalAdvance(
-        header.case_id_label.text()
-    ) > header.case_id_label.width()
-    assert header.case_id_label.geometry().right() <= header.case_id_label.parent().width()
-    assert "On Hold" in header.case_meta_label.text()
-    header.close()
-    header.deleteLater()

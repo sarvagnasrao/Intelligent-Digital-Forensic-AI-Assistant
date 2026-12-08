@@ -28,11 +28,11 @@ from app.ui.auto_refresh import AutoRefreshController
 from app.ui.base import (
     BrandingHeader,
     CaseContext,
-    CaseHeaderBar,
     NavItemDelegate,
     NavList,
     SidebarWidget,
 )
+from app.ui.case_topbar import CaseTopBar
 from app.ui.case_rail import RAIL_ITEMS, CaseRail
 from app.ui.header_bar import AppHeaderBar
 from app.ui.quick_switcher import QuickSwitcher
@@ -300,6 +300,7 @@ class CaseShell(QWidget):
     """Case shell - shown when a case is opened."""
 
     back_requested = Signal()
+    command_requested = Signal()
 
     def __init__(self, nav_controller: NavigationController, parent: QWidget | None = None):
         super().__init__(parent)
@@ -332,8 +333,10 @@ class CaseShell(QWidget):
         column.setSpacing(0)
         layout.addLayout(column, 1)
 
-        self.header = CaseHeaderBar()
-        self.header.back_requested.connect(self.back_requested.emit)
+        self.header = CaseTopBar()
+        self.header.command_requested.connect(self.command_requested.emit)
+        self.header.seal_activated.connect(lambda: self.show_page_by_key("evidence"))
+        self.header.edit_case_requested.connect(self._edit_current_case)
         column.addWidget(self.header)
 
         # Pages stack
@@ -362,6 +365,8 @@ class CaseShell(QWidget):
         self.overview_page.next_action_requested.connect(self.show_page_by_key)
         self.overview_page.edit_case_requested.connect(self._edit_current_case)
         self.evidence_page.examine_requested.connect(self._start_examination_for)
+        self.ai_page.ai_state_changed.connect(self.header.set_ai_state)
+        self.evidence_page.evidence_changed.connect(self._update_seal)
         self.entities_page.back_requested.connect(
             lambda: self.show_page_by_key("overview")
         )
@@ -382,6 +387,7 @@ class CaseShell(QWidget):
         self._current_key = key
         self.rail.set_current(key)
         self._update_next_step()
+        self._update_seal()
         # Pages that read from the database reload when they are opened, so
         # evidence/jobs created elsewhere show up without pressing Refresh.
         on_shown = getattr(page, "on_page_shown", None)
@@ -394,6 +400,30 @@ class CaseShell(QWidget):
         starter = getattr(self.examination_page, "start_examination_for", None)
         if callable(starter):
             starter(evidence_pk)
+
+    def search_case(self, query: str) -> None:
+        """Open Files with a query and run it."""
+        self.show_page_by_key("artifacts")
+        self.artifacts_page._invalidate_search()
+        self.artifacts_page.query_edit.setText(query)
+        self.artifacts_page._on_search()
+
+    def _update_seal(self) -> None:
+        """Re-read the evidence seal; show none rather than a stale claim."""
+        from app.db.session import session_scope
+        from app.evidence.service import EvidenceService
+
+        case_id = getattr(self._case_context, "case_id", 0)
+        seal = None
+        if case_id:
+            try:
+                with session_scope() as session:
+                    seal = EvidenceService(session).seal_state(case_id)
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Could not read the evidence seal", exc_info=True
+                )
+        self.header.set_seal(seal)
 
     def _update_next_step(self) -> None:
         """Dot the rail button for the next thing this case needs."""
@@ -491,6 +521,7 @@ class CaseShell(QWidget):
             context.priority, context.investigator
         )
         self._update_next_step()
+        self._update_seal()
         # Pass context to all pages
         for page in self._pages_by_key.values():
             if hasattr(page, "set_case_context"):
@@ -613,6 +644,7 @@ class NavigationController(QObject):
     """Controls navigation between global and case shells."""
 
     logged_out = Signal()  # emitted after the user confirmed log out and state was reset
+    command_requested = Signal()  # the case shell's command box or Ctrl+K
 
     def __init__(self, main_window: QMainWindow):
         super().__init__(main_window)
@@ -632,6 +664,7 @@ class NavigationController(QObject):
         self.global_shell.open_case_requested.connect(self.open_case)
         self.global_shell.logout_requested.connect(self.logout)
         self.case_shell.back_requested.connect(self.show_global)
+        self.case_shell.command_requested.connect(self.command_requested.emit)
         rail = self.case_shell.rail
         rail.settings_requested.connect(self._show_settings)
         rail.about_requested.connect(self.global_shell._show_about)
@@ -804,6 +837,7 @@ class MainWindow(QMainWindow):
         # Navigation controller
         self.nav_controller = NavigationController(self)
         self.nav_controller.logged_out.connect(self._on_logged_out)
+        self.nav_controller.command_requested.connect(self._open_quick_switcher)
 
         # Discoverable, role-aware navigation from every application page.
         self._quick_switch_shortcut = QShortcut(QKeySequence("Ctrl+Shift+P"), self)
@@ -861,14 +895,16 @@ class MainWindow(QMainWindow):
                 for key in nav.global_shell._visible_keys
             )
 
-        dialog = QuickSwitcher(entries, parent=self)
+        dialog = QuickSwitcher(entries, parent=self, search_prefix=in_case)
         if dialog.exec() != QuickSwitcher.DialogCode.Accepted:
             return
         route = dialog.selected_route
         if not route:
             return
         scope, _, key = route.partition(":")
-        if scope == "case" and in_case and key in dict(_CASE_PAGES):
+        if scope == "search" and in_case:
+            nav.case_shell.search_case(key)
+        elif scope == "case" and in_case and key in dict(_CASE_PAGES):
             nav.case_shell.show_page_by_key(key)
         elif scope == "global" and key in nav.global_shell._visible_keys:
             nav.show_global()

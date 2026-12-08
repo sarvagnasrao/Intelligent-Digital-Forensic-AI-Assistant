@@ -1257,6 +1257,7 @@ class EvidencePage(ResponsivePage):
     """Evidence list and control panel for the active case."""
 
     examine_requested = Signal(int)  # database id of the evidence to examine
+    evidence_changed = Signal()  # the table was re-read from the case store
 
     def __init__(self, nav=None, parent: QWidget | None = None):
         self.nav = nav
@@ -1475,6 +1476,7 @@ class EvidencePage(ResponsivePage):
         self._apply_filters()
         self._reselect(selected)
         self._update_summary()
+        self.evidence_changed.emit()
 
     # ------------------------------------------------------------- filters
     def _visible_evidence(self) -> list[Evidence]:

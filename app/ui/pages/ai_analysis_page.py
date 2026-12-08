@@ -37,6 +37,7 @@ from app.auth.models import UserRole
 from app.config import cloud_api_key, connection_api_key, get_config
 from app.ui import qt_threads
 from app.ui.base import CaseContext, ResponsivePage
+from app.ui.case_topbar import ai_chip_state
 from app.ui.layouts import DETAIL_PANE_MAX_WIDTH, configure_detail_pane, configure_detail_splitter
 from app.ui.markdown import MarkdownView, looks_like_markdown
 from app.ui.theme.tokens import Color, Spacing, Typography
@@ -737,6 +738,8 @@ class StatusCheckWorker(QObject):
                             + (", ".join(model_names) or "none")) if tags_valid
                            else "Ollama returned an invalid model list.",
             }
+            if tags_valid:
+                status["Ollama"]["models"] = model_names
 
         chat_model = (
             config.ollama.cloud_model
@@ -1398,6 +1401,8 @@ class AIAnalysisPage(ResponsivePage):
         r"investigation|investigat\w*)\b",
         re.IGNORECASE,
     )
+    ai_state_changed = Signal(object)  # AIChipState for the selected model
+
     def __init__(self, nav=None, parent: QWidget | None = None):
         self.nav = nav
         super().__init__(parent=parent)
@@ -1411,6 +1416,8 @@ class AIAnalysisPage(ResponsivePage):
         self._model_selection = None
         self._model_shutting_down = False
         self._status_case_id: int | None = None
+        # (Ollama usable, pulled model names) from the last check; None = unknown.
+        self._ollama_check: tuple[bool, list[str]] | None = None
         self._embedding_download_thread: QThread | None = None
         self._embedding_download_worker: EmbeddingModelPullWorker | None = None
         self._ask_threads: list[QThread] = []
@@ -1798,6 +1805,7 @@ class AIAnalysisPage(ResponsivePage):
 
     def _remember_model_selection(self):
         self._model_selection = self.model_combo.currentData()
+        self._emit_ai_state()
         if hasattr(self, "model_source_hint"):
             selection = self._model_selection
             connections = getattr(get_config().ollama, "chat_connections", None)
@@ -1980,6 +1988,26 @@ class AIAnalysisPage(ResponsivePage):
         bar = self.chat_scroll.verticalScrollBar()
         bar.setValue(bar.maximum())
 
+    def _emit_ai_state(self) -> None:
+        """Tell the case top bar about the model a question would use."""
+        config = get_config()
+        if self._model_selection is None:
+            provider = config.ollama.provider
+            model = config.ollama.model
+        else:
+            provider, model = self._model_selection
+            for connection in getattr(config.ollama, "chat_connections", None) or []:
+                if connection.id == provider:
+                    provider = connection.provider
+                    break
+        ollama_ok = available = None
+        if self._ollama_check is not None:
+            ollama_ok, names = self._ollama_check
+            if ollama_ok:
+                wanted = model.casefold().removesuffix(":latest")
+                available = wanted in {n.casefold().removesuffix(":latest") for n in names}
+        self.ai_state_changed.emit(ai_chip_state(provider, ollama_ok, available))
+
     # ------------------------------------------------------------------
     # Status strip
     # ------------------------------------------------------------------
@@ -1994,6 +2022,8 @@ class AIAnalysisPage(ResponsivePage):
             return
 
         self.status_strip.set_all_checking()
+        self._ollama_check = None
+        self._emit_ai_state()
         self.status_hint.setText("Checking the local AI services…")
         self.status_strip.refresh_btn.setEnabled(False)
         self._status_case_id = self._case_id
@@ -2022,6 +2052,14 @@ class AIAnalysisPage(ResponsivePage):
     def _on_status_checked(self, payload: dict):
         if payload.get("case_id") != self._case_id:
             return
+        ollama = payload.get("Ollama") or {}
+        worker_down = (payload.get("Worker") or {}).get("state") == "error"
+        self._ollama_check = (
+            # No model list means unusable: offline, invalid, or stopped by IDFA.
+            ollama.get("state") == "ok" and "models" in ollama and not worker_down,
+            ollama.get("models") or [],
+        )
+        self._emit_ai_state()
         for service in StatusStrip.SERVICES:
             entry = payload.get(service) or {}
             self.status_strip.set_status(

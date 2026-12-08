@@ -58,7 +58,7 @@ def test_case_switch_and_enter_do_not_accept_stale_result(qt_app):
         assert service.calls == [(1, "first")]
         service.release.set()
         wait_for(qt_app, lambda: not page._search_active)
-        assert page.result_summary.text() == "0 artifact(s) in this case"
+        assert page.headline_label.text() == "0 files in this case"
         assert page.search_btn.isEnabled()
     finally:
         service.release.set()

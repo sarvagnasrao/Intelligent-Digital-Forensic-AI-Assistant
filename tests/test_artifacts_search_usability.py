@@ -30,10 +30,10 @@ def test_inventory_summary_identifies_filtered_results(qt_app):
     page = ArtifactsSearchPage()
     page.set_search_service(EmptySearchService())
     page.set_case_context(CaseContext(1, "CASE-1", "Case", "open", "normal", "Tester"))
-    assert page.result_summary.text() == "0 artifact(s) in this case"
+    assert page.headline_label.text() == "0 files in this case"
     page.type_filter.setCurrentIndex(1)
     page._load_case_artifacts()
-    assert page.result_summary.text() == "0 artifact(s) matching filters"
+    assert page.headline_label.text() == "0 files match these filters"
     page._show_all_artifacts()
-    assert page.result_summary.text() == "0 artifact(s) in this case"
+    assert page.headline_label.text() == "0 files in this case"
     page.close()

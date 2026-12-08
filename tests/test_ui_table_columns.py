@@ -60,6 +60,7 @@ def artifacts():
         evidence_id=1, source_path="/a", content_hash=None, created_time=WHEN,
         content_text="x", metadata_json=None,
     ), "source": "case listing", "snippet": LONG * 20}]
+    service.artifact_identifiers.return_value = []
     page.case_context, page.search_service = CONTEXT, service
     return page, page.table_view, page._load_case_artifacts
 
@@ -94,9 +95,13 @@ def test_columns_are_readable_after_rows_arrive(qt_app, build):
     assert table.model().rowCount() == 1
     header = table.horizontalHeader()
     for column in range(table.model().columnCount()):
+        if table.isColumnHidden(column):
+            continue
         if header.sectionResizeMode(column) == QHeaderView.ResizeMode.Stretch:
             continue  # shares the leftover width; its text is on hover
-        needed = min(table.sizeHintForColumn(column), 320)
+        # The Files list caps names lower so the excerpt keeps its room.
+        cap = 220 if build is artifacts else 320
+        needed = min(table.sizeHintForColumn(column), cap)
         title = table.model().headerData(column, Qt.Orientation.Horizontal)
         assert header.sectionSize(column) >= needed, title
         # Very long text is capped so that one column cannot push the rest away.

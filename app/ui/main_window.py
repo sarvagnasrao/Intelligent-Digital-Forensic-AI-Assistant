@@ -404,9 +404,7 @@ class CaseShell(QWidget):
     def search_case(self, query: str) -> None:
         """Open Files with a query and run it."""
         self.show_page_by_key("artifacts")
-        self.artifacts_page._invalidate_search()
-        self.artifacts_page.query_edit.setText(query)
-        self.artifacts_page._on_search()
+        self.artifacts_page.run_query(query)
 
     def _update_seal(self) -> None:
         """Re-read the evidence seal; show none rather than a stale claim."""

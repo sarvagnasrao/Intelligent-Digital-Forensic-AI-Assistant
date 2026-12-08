@@ -1335,3 +1335,14 @@ QLabel#Faint { color: @faint; }
 QLabel#FileTag { color: @file; }
 QLabel#EntityTag { color: @entity; }
 QWidget#TimeSpine { background: @spine; border-top: 1px solid @border-default; }
+
+/* Files page: mode pills and filter chips */
+QTabBar#ModeTabs::tab { border: 1px solid @border-default; border-radius: 12px; padding: 4px 12px; margin-left: 4px; background: transparent; color: @text-secondary; }
+QTabBar#ModeTabs::tab:selected { background: @brass-tint; border-color: @brass; color: @text-primary; }
+QTabBar#ModeTabs::tab:disabled { color: @faint; }
+QComboBox[chip="true"], QPushButton[chip="true"] { border: 1px solid @border-default; border-radius: 12px; padding: 3px 10px; min-height: 18px; }
+QPushButton[chip="true"] { background: transparent; color: @text-secondary; text-align: left; }
+QPushButton[chip="true"]:hover { border-color: @brass; color: @text-primary; }
+QToolButton#CopyMenu { border: 1px solid @border-default; border-radius: 8px; padding: 4px 22px 4px 10px; }
+QToolButton#CopyMenu::menu-indicator { subcontrol-origin: border; subcontrol-position: center right; right: 8px; }
+QToolButton#CopyMenu:hover { border-color: @brass; }

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import httpx
-from PySide6.QtCore import QDate, QObject, Qt, QThread, QUrl, Signal, Slot
+from PySide6.QtCore import QDate, QObject, QPointF, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QDesktopServices,
     QFont,
@@ -23,6 +23,10 @@ from PySide6.QtGui import (
     QStandardItemModel,
     QTextCharFormat,
     QTextCursor,
+    QTextLayout,
+)
+from PySide6.QtGui import (
+    Qt as GuiQt,
 )
 from PySide6.QtPdf import QPdfDocument, QPdfSearchModel
 from PySide6.QtPdfWidgets import QPdfView
@@ -34,15 +38,21 @@ from PySide6.QtWidgets import (
     QDateEdit,
     QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTabBar,
     QTableView,
     QTextEdit,
@@ -52,14 +62,16 @@ from PySide6.QtWidgets import (
 )
 from sqlalchemy.orm import Session
 
+from app.artifacts.filters import IdentifierFilter, headline
 from app.artifacts.models import Artifact, ArtifactType
+from app.artifacts.service import make_snippet
 from app.audit.service import AuditService
 from app.config import get_config
 from app.ui import qt_threads
-from app.ui.base import CaseContext, ResponsivePage, fit_columns
+from app.ui.base import CaseContext, ElidedLabel, ResponsivePage, fit_columns
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
-from app.util.time import format_local_date
+from app.util.time import format_local, format_local_date
 
 
 def _enum_value(value) -> str:
@@ -88,6 +100,69 @@ def _evidence_label(artifact: Artifact) -> str:
     evidence_id = getattr(evidence, "evidence_id", None) or "Unknown ID"
     name = getattr(evidence, "name", None) or "Unknown evidence"
     return f"{evidence_id} — {name}"
+
+def _plain(text: str) -> str:
+    """Text for tooltips and message boxes, which would otherwise render markup."""
+    return GuiQt.convertFromPlainText(text) if GuiQt.mightBeRichText(text) else text
+
+
+def match_ranges(text: str, terms: list[str]) -> list[tuple[int, int]]:
+    """Where any of the terms occurs in the text, ignoring case."""
+    if not terms:
+        return []
+    longest_first = sorted(terms, key=len, reverse=True)
+    pattern = "|".join(re.escape(term) for term in longest_first)
+    return [match.span() for match in re.finditer(pattern, text, re.IGNORECASE)]
+
+
+class SnippetDelegate(QStyledItemDelegate):
+    """One line of the matched passage, with the matched words marked.
+
+    Drawn with a text layout rather than HTML, so file content is never parsed.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.terms: list[str] = []
+
+    def paint(self, painter, option, index):
+        option = QStyleOptionViewItem(option)
+        self.initStyleOption(option, index)
+        text = " ".join((option.text or str(index.data(Qt.ItemDataRole.UserRole) or "")).split())
+        option.text = ""
+        style = option.widget.style() if option.widget else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, option, painter, option.widget)
+
+        rect = option.rect.adjusted(8, 0, -8, 0)
+        found = match_ranges(text, self.terms)
+        if found and found[0][0] > 40:
+            text = "…" + text[found[0][0] - 30:]
+        text = option.fontMetrics.elidedText(text, Qt.TextElideMode.ElideRight, rect.width())
+
+        formats = []
+        highlight = QTextCharFormat()
+        highlight.setBackground(Color.BRASS)
+        highlight.setForeground(Color.TEXT_INVERSE)
+        for start, end in match_ranges(text, self.terms):
+            span = QTextLayout.FormatRange()
+            # The layout counts UTF-16 code units; Python counts code points.
+            span.start = len(text[:start].encode("utf-16-le", "surrogatepass")) // 2
+            span.length = len(text[start:end].encode("utf-16-le", "surrogatepass")) // 2
+            span.format = highlight
+            formats.append(span)
+
+        layout = QTextLayout(text, option.font)
+        layout.setFormats(formats)
+        layout.beginLayout()
+        line = layout.createLine()
+        line.setLineWidth(1_000_000)
+        layout.endLayout()
+        painter.save()
+        painter.setClipRect(rect)
+        painter.setPen(option.palette.text().color())
+        layout.draw(painter, QPointF(rect.left(), rect.top() + (rect.height() - line.height()) / 2))
+        painter.restore()
+
 
 if TYPE_CHECKING:
     from app.artifacts.service import SearchService
@@ -125,8 +200,12 @@ class ArtifactTableModel(QStandardItemModel):
                 QStandardItem(matched),
                 QStandardItem(snippet),
                 QStandardItem(size_str),
-                QStandardItem(format_local_date(art.created_time) if art.created_time else ""),
+                QStandardItem(
+                    format_local(art.created_time, "%d %b %Y %H:%M") if art.created_time else ""
+                ),
             ]
+            # Shown in place of the excerpt when there is none.
+            row[6].setData(art.source_path or "", Qt.ItemDataRole.UserRole)
             tooltip = (
                 f"Artifact: {art.artifact_id}\nEvidence: {evidence_name}\n"
                 f"Path: {art.source_path or 'N/A'}\n"
@@ -134,7 +213,7 @@ class ArtifactTableModel(QStandardItemModel):
             )
             for cell in row:
                 cell.setEditable(False)
-                cell.setToolTip(f"{cell.text()}\n\n{tooltip}" if cell.text() else tooltip)
+                cell.setToolTip(_plain(f"{cell.text()}\n\n{tooltip}" if cell.text() else tooltip))
             self.appendRow(row)
 
     @staticmethod
@@ -372,51 +451,76 @@ class _WrappedMetadata(QLabel):
 
 class ArtifactDetailPane(QFrame):
     delete_requested = Signal()
+    add_to_finding_requested = Signal(object)  # list of artifact database ids
+    also_here_requested = Signal(object)  # IdentifierFilter
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("DetailPane")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         configure_detail_pane(self)
+        self.setMinimumWidth(360)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(Spacing.MD, Spacing.MD, Spacing.MD, Spacing.MD)
         layout.setSpacing(Spacing.SM)
 
-        self.title = QLabel("Select artifact to view details")
-        self.title.setWordWrap(True)
+        self.title = ElidedLabel("Select artifact to view details")
+        self.title.setObjectName("PreviewTitle")
         self.title.setFont(QFont(Typography.FONT_FAMILY, Typography.HEADING_SM[0], Typography.HEADING_SM[1]))
         layout.addWidget(self.title)
+        self.where_label = ElidedLabel("")
+        self.where_label.setObjectName("Faint")
+        layout.addWidget(self.where_label)
 
-        # The passage that matched, so the reason a result was returned is
-        # visible without opening the file.
-        self.snippet_label = QLabel("")
-        self.snippet_label.setWordWrap(True)
-        self.snippet_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        self.snippet_label.setStyleSheet(f"color: {Color.TEXT_SECONDARY.name()};")
-        layout.addWidget(self.snippet_label)
-
-        self.content_label = QLabel("Content:")
-        self.content_label.setFont(QFont(Typography.FONT_FAMILY, Typography.BODY_SM[0], QFont.Weight.Bold))
-        content_header = QHBoxLayout()
-        content_header.addWidget(self.content_label)
-        content_header.addStretch()
+        action_row = QHBoxLayout()
+        action_row.setSpacing(Spacing.XS)
+        self.add_button = QPushButton("Add to finding")
+        self.add_button.setProperty("primary", True)
+        self.add_button.clicked.connect(self._request_add_to_finding)
         self.expand_button = QPushButton("Open viewer")
-        self.expand_button.setProperty("compact", True)
         self.expand_button.setProperty("secondary", True)
         self.expand_button.setToolTip("Open a large, maximizable document viewer")
         self.expand_button.clicked.connect(self._open_document_viewer)
-        content_header.addWidget(self.expand_button)
-        layout.addLayout(content_header)
-
-        self.metadata_label = _WrappedMetadata("")
-        self.metadata_label.setWordWrap(True)
-        self.metadata_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
+        self.copy_menu_button = QToolButton()
+        self.copy_menu_button.setObjectName("CopyMenu")
+        self.copy_menu_button.setText("Copy")
+        self.copy_menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.copy_menu_button)
+        self.copy_hash_action = menu.addAction("Hash")
+        self.copy_hash_action.triggered.connect(
+            lambda: QApplication.clipboard().setText(self.hash_value.text())
         )
-        layout.addWidget(self.metadata_label)
+        self.copy_id_action = menu.addAction("Artifact ID")
+        self.copy_id_action.triggered.connect(self._copy_artifact_id)
+        self.copy_path_action = menu.addAction("Path")
+        self.copy_path_action.triggered.connect(self._copy_artifact_path)
+        self.copy_menu_button.setMenu(menu)
+        self.delete_button = QPushButton("Delete")
+        self.delete_button.setAccessibleName("Delete artifact")
+        self.delete_button.setProperty("destructive", True)
+        self.delete_button.setToolTip(
+            "Permanently remove this extracted record and its derived analysis data. "
+            "The registered evidence file is not affected."
+        )
+        self.delete_button.clicked.connect(self.delete_requested.emit)
+        for button in (self.add_button, self.expand_button, self.copy_menu_button, self.delete_button):
+            button.setProperty("compact", True)
+            action_row.addWidget(button)
+        action_row.addStretch(1)
+        layout.addLayout(action_row)
+
+        self.content_text = QTextEdit()
+        self.content_text.setReadOnly(True)
+        self.content_text.setFont(QFont(Typography.FONT_FAMILY, Typography.MONO_SM[0]))
+        self.content_text.setMinimumHeight(140)
+        layout.addWidget(self.content_text, 1)
+
+        self.match_status = QLabel("")
+        self.match_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.match_status.setWordWrap(True)
+        self.match_status.setStyleSheet(f"color: {Color.TEXT_SECONDARY.name()};")
+        layout.addWidget(self.match_status)
 
         hash_row = QHBoxLayout()
         self.hash_label = QLabel("SHA-256:")
@@ -427,42 +531,29 @@ class ArtifactDetailPane(QFrame):
         self.hash_value.setToolTip("Select or scroll horizontally to inspect the complete value.")
         hash_row.addWidget(self.hash_value, 1)
         self.copy_hash_button = QPushButton("Copy hash")
+        self.copy_hash_button.setProperty("compact", True)
         self.copy_hash_button.clicked.connect(lambda: QApplication.clipboard().setText(self.hash_value.text()))
         hash_row.addWidget(self.copy_hash_button)
         layout.addLayout(hash_row)
 
-        action_row = QHBoxLayout()
-        self.copy_id_button = QPushButton("Copy artifact ID")
-        self.copy_id_button.clicked.connect(self._copy_artifact_id)
-        action_row.addWidget(self.copy_id_button)
-        self.copy_path_button = QPushButton("Copy path")
-        self.copy_path_button.clicked.connect(self._copy_artifact_path)
-        action_row.addWidget(self.copy_path_button)
-        self.delete_button = QPushButton("Delete artifact")
-        self.delete_button.setProperty("destructive", True)
-        self.delete_button.setToolTip(
-            "Permanently remove this extracted record and its derived analysis data. "
-            "The registered evidence file is not affected."
+        self.metadata_label = _WrappedMetadata("")
+        self.metadata_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.metadata_label.setWordWrap(True)
+        self.metadata_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.metadata_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        self.delete_button.clicked.connect(self.delete_requested.emit)
-        layout.addLayout(action_row)
-        layout.addWidget(self.delete_button)
-        self.copy_id_button.setEnabled(False)
-        self.copy_path_button.setEnabled(False)
-        self.delete_button.setEnabled(False)
+        layout.addWidget(self.metadata_label)
 
-        self.content_text = QTextEdit()
-        self.content_text.setReadOnly(True)
-        self.content_text.setFont(QFont(Typography.FONT_FAMILY, Typography.MONO_SM[0]))
-        self.content_text.setMaximumHeight(200)
-        layout.addWidget(self.content_text)
+        self.also_box = QWidget()
+        also_layout = QVBoxLayout(self.also_box)
+        also_layout.setContentsMargins(0, 0, 0, 0)
+        also_layout.addWidget(QLabel("Also here"))
+        self._also_grid = QGridLayout()
+        also_layout.addLayout(self._also_grid)
+        self._also_buttons: list[QPushButton] = []
+        layout.addWidget(self.also_box)
 
-        self.match_status = QLabel("")
-        self.match_status.setWordWrap(True)
-        self.match_status.setStyleSheet(f"color: {Color.TEXT_SECONDARY.name()};")
-        layout.addWidget(self.match_status)
-
-        layout.addStretch()
         self._artifact: Artifact | None = None
         self._query = ""
         self.set_artifact(None)
@@ -476,27 +567,28 @@ class ArtifactDetailPane(QFrame):
     ):
         self._artifact = artifact
         self._query = query
+        self.set_also_here([])
         # Show a useful empty state until there is a record to inspect.
         for widget in (
-            self.content_label, self.expand_button, self.metadata_label,
-            self.copy_id_button, self.copy_path_button, self.delete_button,
-            self.content_text, self.match_status, self.snippet_label,
+            self.where_label, self.add_button, self.expand_button, self.metadata_label,
+            self.copy_menu_button, self.delete_button,
+            self.content_text, self.match_status,
             self.hash_label, self.hash_value, self.copy_hash_button,
         ):
             widget.setVisible(artifact is not None)
         if not artifact:
             self.title.setText("Select artifact to view details")
             self.content_text.clear()
+            self.title.setToolTip("")
             self.match_status.clear()
-            self.snippet_label.clear()
+            self.where_label.clear()
             self.metadata_label.clear()
             self.hash_value.clear()
-            self.copy_id_button.setEnabled(False)
-            self.copy_path_button.setEnabled(False)
             self.delete_button.setEnabled(False)
             return
 
-        self.title.setText(f"{_enum_value(artifact.artifact_type)}: {artifact.name}")
+        self.title.setText(artifact.name)
+        self.title.setToolTip(_plain(artifact.name))
         evidence_name = _evidence_label(artifact)
         try:
             extraction = json.loads(artifact.metadata_json or "{}")
@@ -520,7 +612,7 @@ class ArtifactDetailPane(QFrame):
             label = "Extraction warning" if extraction_status == "partial" else "Read error"
             extraction_text += f"\n{label}: {extraction['read_error']}"
         self.metadata_label.setText(
-            f"Artifact ID: {artifact.artifact_id}\n"
+            f"Artifact ID: {artifact.artifact_id}  ·  Type: {_enum_value(artifact.artifact_type)}\n"
             f"Evidence: {evidence_name}\n"
             f"Path: {artifact.source_path or 'N/A'}\n"
             f"Size: {ArtifactTableModel._format_size(artifact.source_size or 0)}  ·  "
@@ -533,14 +625,12 @@ class ArtifactDetailPane(QFrame):
         self.copy_hash_button.setEnabled(bool(artifact.content_hash))
         # Without a digest the button only squeezes "Not available" off its box.
         self.copy_hash_button.setVisible(bool(artifact.content_hash))
-        self.copy_id_button.setEnabled(True)
-        self.copy_path_button.setEnabled(bool(artifact.source_path))
+        self.copy_hash_action.setEnabled(bool(artifact.content_hash))
+        self.copy_path_action.setEnabled(bool(artifact.source_path))
         self.delete_button.setEnabled(True)
-        if snippet:
-            fields = ", ".join(matched_fields or ["content"])
-            self.snippet_label.setText(f"Matched in {fields}: {snippet}")
-        else:
-            self.snippet_label.setText(f"Path: {artifact.source_path or 'N/A'}")
+        where = f"{evidence_name}, {artifact.source_path or 'N/A'}"
+        self.where_label.setText(where)
+        self.where_label.setToolTip(_plain(where))
         content = artifact.content_text or "(no text content)"
         terms = list(dict.fromkeys(re.findall(r"\w+", query, flags=re.UNICODE)))
 
@@ -606,13 +696,47 @@ class ArtifactDetailPane(QFrame):
                 f"{len(selections)} matching occurrence(s) highlighted; "
                 "the first match is selected."
             )
-        elif query and content != "(no text content)":
+        elif (query and content != "(no text content)"
+              and (not matched_fields or "content" in matched_fields)):
             self.match_status.setText(
                 "No literal query match in this document (semantic result); "
                 "showing the preview without highlighting unrelated text."
             )
         else:
             self.match_status.setText("")
+        if snippet and matched_fields:
+            note = f"Matched in {', '.join(matched_fields)}."
+            self.match_status.setText(f"{note} {self.match_status.text()}".strip())
+
+    def set_also_here(self, identifiers: list[tuple[IdentifierFilter, int]]) -> None:
+        """Chips for the other places this file's identifiers lead."""
+        for button in self._also_buttons:
+            self._also_grid.removeWidget(button)
+            button.hide()
+            button.deleteLater()
+        self._also_buttons = []
+        for position, (identifier, files) in enumerate(identifiers):
+            value = identifier.display
+            label = value if len(value) <= 24 else f"{value[:23]}…"
+            if files > 1:
+                label += f" in {files} files"
+            button = QPushButton(label.replace("&", "&&"))
+            button.setProperty("chip", True)
+            button.setToolTip(_plain(f"Show every file with {value}"))
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            button.clicked.connect(
+                lambda _checked=False, i=identifier: self.also_here_requested.emit(i)
+            )
+            self._also_grid.addWidget(button, position // 2, position % 2)
+            self._also_buttons.append(button)
+        self.also_box.setVisible(bool(identifiers))
+
+    def also_here_buttons(self) -> list[QPushButton]:
+        return list(self._also_buttons)
+
+    def _request_add_to_finding(self):
+        if self._artifact is not None:
+            self.add_to_finding_requested.emit([self._artifact.id])
 
     def _open_document_viewer(self):
         if self._artifact is None:
@@ -809,33 +933,34 @@ class ArtifactsSearchPage(ResponsivePage):
         self._last_search_query = ""
         self._search_generation = 0
         self._search_active = False
+        self._rerun_pending = False
+        self._identifier: IdentifierFilter | None = None
         self._open_threads: list[QThread] = []
         
 
     def _setup_layout(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(Spacing.LG, Spacing.LG, Spacing.LG, Spacing.LG)
-        layout.setSpacing(Spacing.LG)
+        layout.setSpacing(Spacing.SM)
 
-        title = QLabel("Artifacts & Search")
-        title.setStyleSheet("font-size: 20px; font-weight: 600;")
-        layout.addWidget(title)
-        subtitle = QLabel("Search files and extracted content from this case.")
-        subtitle.setProperty("muted", True)
-        subtitle.setWordWrap(True)
-        layout.addWidget(subtitle)
+        # The headline says what the list holds; the mode sits beside it.
+        header = QHBoxLayout()
+        header.setSpacing(Spacing.MD)
+        self.headline_label = ElidedLabel("Files")
+        self.headline_label.setObjectName("Headline")
+        header.addWidget(self.headline_label, 1)
+        self.mode_tabs = QTabBar()
+        self.mode_tabs.setObjectName("ModeTabs")
+        self.mode_tabs.setDrawBase(False)
+        self.mode_tabs.setExpanding(False)
+        self.mode_tabs.addTab("Exact words")
+        self.mode_tabs.addTab("By meaning")
+        self.mode_tabs.addTab("Both")
+        header.addWidget(self.mode_tabs)
+        layout.addLayout(header)
 
-        # Search controls are split into two compact rows so the page remains
-        # comfortable at the minimum desktop window width.
         search_bar = QHBoxLayout()
         search_bar.setSpacing(Spacing.SM)
-
-        # Mode tabs
-        self.mode_tabs = QTabBar()
-        self.mode_tabs.addTab("Keyword")
-        self.mode_tabs.addTab("Semantic")
-        self.mode_tabs.addTab("Hybrid")
-        search_bar.addWidget(self.mode_tabs)
 
         # Query input
         self.query_edit = QLineEdit()
@@ -862,18 +987,16 @@ class ArtifactsSearchPage(ResponsivePage):
             "Treat the query as a regular expression over names, paths and "
             "content. Slower on large cases."
         )
-        filter_row.addWidget(self.regex_check)
 
         # Type filter
         self.type_filter = QComboBox()
-        self.type_filter.addItem("All Types")
+        self.type_filter.addItem("All types")
         for t in ArtifactType:
             self.type_filter.addItem(t.value)
         filter_row.addWidget(self.type_filter)
 
-        filter_row.addWidget(QLabel("Content:"))
         self.content_filter = QComboBox()
-        self.content_filter.addItem("All", "all")
+        self.content_filter.addItem("Any content", "all")
         self.content_filter.addItem("With extracted text", "with_text")
         self.content_filter.addItem("Without extracted text", "without_text")
         self.content_filter.setToolTip(
@@ -883,31 +1006,49 @@ class ArtifactsSearchPage(ResponsivePage):
             "Search results are filtered after backend result limits, so other matching "
             "artifacts may not be shown. Semantic search only retrieves indexed text."
         )
-        filter_row.addWidget(self.content_filter)
 
-        # Default to an explicit no-date-limit state rather than displaying a
-        # misleading sentinel such as 2000-01-01.
-        filter_row.addWidget(QLabel("Evidence:"))
         self.evidence_filter = QComboBox()
         self.evidence_filter.addItem("All evidence", None)
         self.evidence_filter.setToolTip(
             "Limit results to one active evidence item. Older semantic indexes may require rebuilding."
         )
         filter_row.addWidget(self.evidence_filter)
-        filter_row.addStretch(1)
-        layout.addLayout(filter_row)
+        filter_row.addWidget(self.content_filter)
+        filter_row.addWidget(self.regex_check)
 
-        date_row = QHBoxLayout()
-        date_row.setSpacing(Spacing.SM)
-        date_label = QLabel("Created:")
-        date_label.setToolTip("Filter by the artifact's creation date; artifacts without a creation date are excluded.")
-        date_row.addWidget(date_label)
+        # Default to an explicit no-date-limit state rather than displaying a
+        # misleading sentinel such as 2000-01-01.
         self.date_preset = QComboBox()
-        self.date_preset.setToolTip(date_label.toolTip())
+        self.date_preset.setAccessibleName("Created date")
+        self.date_preset.setToolTip(
+            "Filter by the artifact's creation date; artifacts without a creation date are excluded."
+        )
         for label, key in self.DATE_PRESETS:
             self.date_preset.addItem(label, key)
-        self.date_preset.setMinimumWidth(145)
-        date_row.addWidget(self.date_preset)
+        filter_row.addWidget(self.date_preset)
+
+        self.identifier_chip = QPushButton("")
+        self.identifier_chip.setToolTip("Remove this filter")
+        self.identifier_chip.clicked.connect(self._remove_identifier)
+        self.identifier_chip.hide()
+        filter_row.addWidget(self.identifier_chip)
+        filter_row.addStretch(1)
+        for chip in (
+            self.type_filter, self.evidence_filter, self.content_filter,
+            self.regex_check, self.date_preset, self.identifier_chip,
+        ):
+            chip.setProperty("chip", True)
+        # Sized by a fixed length, not the longest item, so the row fits a
+        # 1000 px window.
+        for combo, length in (
+            (self.type_filter, 9), (self.evidence_filter, 12),
+            (self.content_filter, 11), (self.date_preset, 10),
+        ):
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            combo.setMinimumContentsLength(length)
+        layout.addLayout(filter_row)
 
         self.custom_range = QWidget()
         custom_row = QHBoxLayout(self.custom_range)
@@ -930,15 +1071,12 @@ class ArtifactsSearchPage(ResponsivePage):
         custom_row.addWidget(self.date_to)
         custom_row.addStretch(1)
         self.custom_range.hide()
-        date_row.addStretch()
         self.show_all_btn = QPushButton("Show all")
         self.show_all_btn.setProperty("secondary", True)
         self.show_all_btn.setToolTip(
             "Clear the query and filters and list every active case artifact"
         )
         self.show_all_btn.clicked.connect(self._show_all_artifacts)
-        date_row.addWidget(self.show_all_btn)
-        layout.addLayout(date_row)
         layout.addWidget(self.custom_range)
 
         index_row = QHBoxLayout()
@@ -955,8 +1093,10 @@ class ArtifactsSearchPage(ResponsivePage):
         index_row.addWidget(self.index_options_toggle)
         self.result_summary = QLabel("")
         self.result_summary.setProperty("muted", True)
-        index_row.addStretch()
-        index_row.addWidget(self.result_summary)
+        self.result_summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.result_summary.setWordWrap(True)
+        index_row.addWidget(self.result_summary, 1)
+        index_row.addWidget(self.show_all_btn)
         layout.addLayout(index_row)
 
         self.index_options = QWidget()
@@ -1020,9 +1160,20 @@ class ArtifactsSearchPage(ResponsivePage):
         self.table_view.setModel(self.table_model)
         self.table_view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table_view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table_view.setAlternatingRowColors(True)
         self.table_view.verticalHeader().setVisible(False)
-        self.table_view.horizontalHeader().setStretchLastSection(True)
+        self.table_view.verticalHeader().setDefaultSectionSize(36)
+        # A row is the name, the matched passage and when the file was made;
+        # everything else is in the preview and the row's tooltip.
+        header = self.table_view.horizontalHeader()
+        header.setVisible(False)
+        header.setStretchLastSection(False)
+        for column in range(self.table_model.columnCount()):
+            self.table_view.setColumnHidden(column, column not in (2, 6, 8))
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        self.snippet_delegate = SnippetDelegate(self.table_view)
+        self.table_view.setItemDelegateForColumn(6, self.snippet_delegate)
+        self.table_view.setShowGrid(False)
+        self.table_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.table_view.selectionModel().selectionChanged.connect(self._on_selection_changed)
         self.table_view.doubleClicked.connect(self._on_result_double_clicked)
         self.table_view.setToolTip(
@@ -1031,9 +1182,6 @@ class ArtifactsSearchPage(ResponsivePage):
         results_container = QWidget()
         results_layout = QVBoxLayout(results_container)
         results_layout.setContentsMargins(0, 0, 0, 0)
-        results_heading = QLabel("Results")
-        results_heading.setStyleSheet("font-weight: 600;")
-        results_layout.addWidget(results_heading)
         self.empty_results = QLabel("No artifacts to display. Add evidence and run an examination to extract artifacts.")
         self.empty_results.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_results.setWordWrap(True)
@@ -1047,22 +1195,34 @@ class ArtifactsSearchPage(ResponsivePage):
         self.detail_pane = ArtifactDetailPane()
         self.detail_pane.setMaximumWidth(16777215)
         self.detail_pane.delete_requested.connect(self._on_delete_artifact)
+        self.detail_pane.also_here_requested.connect(self.show_identifier)
         self.detail_scroll = QScrollArea()
         self.detail_scroll.setWidgetResizable(True)
         self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.detail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.detail_scroll.setWidget(self.detail_pane)
         splitter.addWidget(self.detail_scroll)
 
-        configure_detail_splitter(splitter, preferred_detail_width=300)
+        configure_detail_splitter(splitter, preferred_detail_width=420)
         layout.addWidget(splitter, 1)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, "results_splitter"):
-            orientation = (Qt.Orientation.Vertical if event.size().width() < 850
+            orientation = (Qt.Orientation.Vertical if event.size().width() < 1020
                            else Qt.Orientation.Horizontal)
             if self.results_splitter.orientation() != orientation:
                 self.results_splitter.setOrientation(orientation)
+                # After the layout pass, when the splitter has its real size.
+                QTimer.singleShot(0, self._share_split)
+
+    def _share_split(self) -> None:
+        splitter = self.results_splitter
+        if splitter.orientation() == Qt.Orientation.Vertical:
+            total = splitter.height()
+            splitter.setSizes([total - total * 2 // 5, total * 2 // 5])
+        else:
+            splitter.setSizes([max(1, splitter.width() - 420), 420])
 
     def _set_empty_results(self, message: str | None) -> None:
         self.empty_results.setText(message or "")
@@ -1074,6 +1234,7 @@ class ArtifactsSearchPage(ResponsivePage):
 
     def set_case_context(self, context: CaseContext):
         self._invalidate_search()
+        self._set_identifier(None)
         self.case_context = context
         self._refresh_evidence_filter()
         if self.search_service:
@@ -1086,6 +1247,7 @@ class ArtifactsSearchPage(ResponsivePage):
 
     def shutdown(self) -> None:
         """Stop search and indexing so closing the window cannot abort Qt."""
+        self._rerun_pending = False
         qt_threads.stop(getattr(self, "_worker_thread", None))
         qt_threads.stop(getattr(self, "_index_thread", None))
         for thread in list(self._open_threads):
@@ -1171,22 +1333,25 @@ class ArtifactsSearchPage(ResponsivePage):
             if self.type_filter.currentIndex() > 0 else None
         )
         date_from, date_to = self._date_range()
+        identifier = self._identifier
+        extra = {"identifier": identifier} if identifier else {}
         try:
             results = self.search_service.list_case_artifacts(
                 self.case_context.case_id, artifact_type, date_from, date_to,
-                evidence_id=self.evidence_filter.currentData(),
+                evidence_id=self.evidence_filter.currentData(), **extra,
             )
         except Exception as exc:
             self.result_summary.setText("Could not load artifacts")
             QMessageBox.critical(self, "Artifact List Error", str(exc))
             return
         results = self._filter_results_by_content(results)
-        self.table_model.populate(results)
-        fit_columns(self.table_view)
-        filtered = (self.type_filter.currentIndex() > 0 or
-                    self.content_filter.currentIndex() > 0 or
-                    self.evidence_filter.currentIndex() > 0 or
-                    self.date_preset.currentIndex() > 0)
+        if identifier:
+            for item in results:
+                item["snippet"] = make_snippet(
+                    item["artifact"].content_text, [identifier.display.lower()]
+                )
+        self._populate(results, [identifier.display] if identifier else [])
+        filtered = self._is_narrowed()
         self._set_empty_results(None if results else (
             "No artifacts match these filters. Try changing or clearing them." if filtered else
             "No artifacts yet. Add evidence and run an examination to extract artifacts."
@@ -1196,11 +1361,78 @@ class ArtifactsSearchPage(ResponsivePage):
             self.table_view.selectRow(0)
         else:
             self.detail_pane.set_artifact(None)
-        scope = "matching filters" if filtered else "in this case"
-        self.result_summary.setText(f"{len(results):,} artifact(s) {scope}")
+        self._set_headline(headline(
+            len(results), query="", mode="Keyword", identifier=identifier,
+            capped=False, regex=False, narrowed=filtered,
+        ))
+        self.result_summary.clear()
+
+    def _is_narrowed(self) -> bool:
+        return any(box.currentIndex() > 0 for box in (
+            self.type_filter, self.content_filter, self.evidence_filter, self.date_preset,
+        ))
+
+    def _set_headline(self, text: str) -> None:
+        self.headline_label.setText(text)
+        self.headline_label.setToolTip(_plain(text))
+
+    def _populate(self, results: list[dict], terms: list[str]) -> None:
+        self.snippet_delegate.terms = terms
+        self.table_model.populate(results)
+        fit_columns(self.table_view, max_width=220)
+
+    def _set_identifier(self, identifier: IdentifierFilter | None) -> None:
+        self._identifier = identifier
+        self.identifier_chip.setVisible(identifier is not None)
+        if identifier is not None:
+            value = identifier.display
+            label = value if len(value) <= 28 else f"{value[:27]}…"
+            self.identifier_chip.setText(f"{label}  ✕".replace("&", "&&"))
+            self.identifier_chip.setAccessibleName(f"Remove filter {value}")
+            self.identifier_chip.setToolTip(_plain(f"Remove the filter {value}"))
+
+    def _remove_identifier(self):
+        self._set_identifier(None)
+        if self.query_edit.text().strip():
+            self.run_query(self.query_edit.text())
+        else:
+            self._invalidate_search()
+            self._load_case_artifacts()
+
+    def run_query(self, query: str) -> None:
+        """Search the case for this text, replacing whatever is on screen."""
+        self._invalidate_search()
+        self._set_identifier(None)
+        self.query_edit.setText(query)
+        if self._search_active and query.strip():
+            self._rerun_pending = True
+        else:
+            self._on_search()
+
+    def show_identifier(self, identifier: IdentifierFilter) -> None:
+        """List the files that hold one identifier."""
+        self._reset_filters()
+        self._set_identifier(identifier)
+        self._load_case_artifacts()
+
+    def show_artifact(self, db_id: int) -> None:
+        """Select one file in the case inventory."""
+        self._reset_filters()
+        self._load_case_artifacts()
+        for row in range(self.table_model.rowCount()):
+            if self.table_model.get_artifact_at_row(row).id == db_id:
+                self.table_view.selectRow(row)
+                self.table_view.scrollTo(self.table_model.index(row, 2))
+                return
 
     def _show_all_artifacts(self):
+        self._reset_filters()
+        self._load_case_artifacts()
+
+    def _reset_filters(self):
         self._invalidate_search()
+        self._rerun_pending = False
+        self._set_identifier(None)
         self.query_edit.clear()
         self.type_filter.setCurrentIndex(0)
         self.content_filter.setCurrentIndex(0)
@@ -1208,7 +1440,6 @@ class ArtifactsSearchPage(ResponsivePage):
         self.date_preset.setCurrentIndex(0)
         self.regex_check.setChecked(False)
         self._last_search_query = ""
-        self._load_case_artifacts()
 
     def _on_search(self):
         if not self.search_service or not self.case_context:
@@ -1239,6 +1470,9 @@ class ArtifactsSearchPage(ResponsivePage):
             artifact_type = ArtifactType(self.type_filter.currentText())
 
         date_from, date_to = self._date_range()
+        self._active_regex = self.regex_check.isChecked() and mode != "Semantic"
+        self._active_identifier = self._identifier
+        self._active_narrowed = self._is_narrowed()
 
         # Captured now: the user or case may change before the search returns.
         getter = getattr(self.nav, "get_current_user", None)
@@ -1251,8 +1485,12 @@ class ArtifactsSearchPage(ResponsivePage):
                 "type": artifact_type.value if artifact_type else None,
                 "date_from": date_from.isoformat() if date_from else None,
                 "date_to": date_to.isoformat() if date_to else None,
-                "regex": self.regex_check.isChecked() and mode != "Semantic",
+                "regex": self._active_regex,
                 "evidence_id": self.evidence_filter.currentData(),
+                "identifier": (
+                    f"{self._identifier.entity_type.value}:{self._identifier.normalized_value}"
+                    if self._identifier else None
+                ),
             },
         )
 
@@ -1271,7 +1509,7 @@ class ArtifactsSearchPage(ResponsivePage):
             artifact_type,
             date_from,
             date_to,
-            regex=self.regex_check.isChecked() and mode != "Semantic",
+            regex=self._active_regex,
             evidence_id=self.evidence_filter.currentData(),
         )
         self._worker.moveToThread(self._worker_thread)
@@ -1305,7 +1543,7 @@ class ArtifactsSearchPage(ResponsivePage):
             if not audited:
                 self.result_summary.setText(
                     f"{self.result_summary.text()}\n⚠️ This search was not written "
-                    "to the audit trail."
+                    "to the audit trail.".strip()
                 )
 
     def _deliver_search_error(self, error: str):
@@ -1335,35 +1573,60 @@ class ArtifactsSearchPage(ResponsivePage):
         self._search_active = False
         self.progress_bar.hide()
         self.search_btn.setEnabled(True)
+        if self._rerun_pending:
+            self._rerun_pending = False
+            # Not from inside the old thread's own signal.
+            QTimer.singleShot(0, self._on_search)
+
+    def _search_terms(self, query: str) -> list[str]:
+        """What to mark in the result rows."""
+        if getattr(self, "_active_regex", False):
+            return []
+        if " " not in query:
+            return [query.strip('"*')] if query.strip('"*') else []
+        return [
+            word for word in re.findall(r"\w+", query)
+            if word not in ("AND", "OR", "NOT", "NEAR")
+        ]
 
     def _on_search_finished(self, results: list[dict]):
         self.progress_bar.hide()
         results = self._filter_results_by_date(results)
+        identifier = getattr(self, "_active_identifier", None)
+        if identifier:
+            ids = self.search_service.artifact_ids_for_identifier(
+                self.case_context.case_id, identifier
+            )
+            results = [item for item in results if item["artifact"].id in ids]
         returned_count = len(results)
         results = self._filter_results_by_content(results)
-        self.table_model.populate(results)
-        fit_columns(self.table_view)
+        self._populate(results, self._search_terms(self._last_search_query))
         self._set_empty_results(None if results else
                                 "No results found. Try another query or clear your filters.")
         self.table_view.clearSelection()
         if results:
             self.table_view.selectRow(0)
-            self.result_summary.setText(f"{len(results)} result(s)")
         else:
             self.detail_pane.set_artifact(None)
-            self.result_summary.setText("No results — check the syntax or try another mode")
+        mode = getattr(self, "_active_mode", "Keyword")
+        regex = getattr(self, "_active_regex", False)
+        capped = getattr(self.search_service, "last_capped", False)
+        self._set_headline(headline(
+            len(results), query=self._last_search_query, mode=mode, identifier=identifier,
+            capped=capped, regex=regex, narrowed=getattr(self, "_active_narrowed", False),
+        ))
+        notices = []
         if self.content_filter.currentData() != "all":
-            self.result_summary.setText(
+            notices.append(
                 f"{len(results)} of {returned_count} returned result(s) · "
                 "content filter applied after search limits"
             )
-        warning = (
-            getattr(self.search_service, "last_warning", None)
-            if getattr(self, "_active_mode", None) == "Hybrid" else None
-        )
-        self.result_summary.setWordWrap(True)
+        if regex and capped:
+            notices.append("Regex search stopped at its limit; there may be more matches.")
+        warning = getattr(self.search_service, "last_warning", None) if mode == "Hybrid" else None
         if warning:
-            self.result_summary.setText(f"{self.result_summary.text()}\n⚠️ {warning}")
+            notices.append(f"⚠️ {warning}")
+        self.result_summary.setText("\n".join(notices))
 
     def _on_search_error(self, error: str):
         self.progress_bar.hide()
@@ -1430,8 +1693,7 @@ class ArtifactsSearchPage(ResponsivePage):
             elif not total:
                 message = result.get("message", "No text-bearing artifacts need indexing.")
             selected_row = self.table_view.currentIndex().row()
-            self.table_model.populate(self.table_model._search_results)
-            fit_columns(self.table_view)
+            self._populate(self.table_model._search_results, self.snippet_delegate.terms)
             if 0 <= selected_row < self.table_model.rowCount():
                 self.table_view.selectRow(selected_row)
             QMessageBox.information(self, "Indexing Complete", message)
@@ -1472,14 +1734,20 @@ class ArtifactsSearchPage(ResponsivePage):
             row = indexes[0].row()
             result = self.table_model.get_result_at_row(row)
             if result:
-                self.detail_pane.set_artifact(
-                    result["artifact"],
-                    self._last_search_query,
-                    result.get("snippet", ""),
-                    result.get("matched_fields"),
+                self._show_in_pane(
+                    result["artifact"], result.get("snippet", ""), result.get("matched_fields")
                 )
                 return
         self.detail_pane.set_artifact(None)
+
+    def _show_in_pane(self, artifact, snippet="", matched_fields=None):
+        query = self._last_search_query or (
+            self._identifier.display if self._identifier else ""
+        )
+        self.detail_pane.set_artifact(artifact, query, snippet, matched_fields)
+        lookup = getattr(self.search_service, "artifact_identifiers", None)
+        if lookup and self.case_context:
+            self.detail_pane.set_also_here(lookup(self.case_context.case_id, artifact.id))
 
     def _on_delete_artifact(self):
         artifact = self.detail_pane._artifact
@@ -1488,10 +1756,12 @@ class ArtifactsSearchPage(ResponsivePage):
         answer = QMessageBox.question(
             self,
             "Delete extracted artifact?",
-            f"Permanently delete {artifact.artifact_id} — {artifact.name}?\n\n"
-            "This removes the artifact record, extracted text/chunks, entity and "
-            "timeline results, graph links, and finding links. Registered evidence "
-            "and source files are not deleted. This cannot be undone.",
+            _plain(
+                f"Permanently delete {artifact.artifact_id} — {artifact.name}?\n\n"
+                "This removes the artifact record, extracted text/chunks, entity and "
+                "timeline results, graph links, and finding links. Registered evidence "
+                "and source files are not deleted. This cannot be undone."
+            ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -1529,7 +1799,7 @@ class ArtifactsSearchPage(ResponsivePage):
         # Open the in-app, maximized viewer immediately. It renders a standalone
         # PDF with QtPdf and uses the extracted text for other document formats;
         # double-click no longer waits on external-file materialization.
-        self.detail_pane.set_artifact(artifact, self._last_search_query)
+        self._show_in_pane(artifact)
         self.detail_pane._open_document_viewer()
 
     def _forget_open_thread(self, thread: QThread):

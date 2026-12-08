@@ -55,13 +55,13 @@ def test_inventory_filter_and_show_all_reset(qt_app):
     try:
         page.set_search_service(Inventory())
         page.set_case_context(CaseContext(1, "CASE-1", "Case", "open", "normal", "Tester"))
-        assert page.content_filter.currentText() == "All"
+        assert page.content_filter.currentText() == "Any content"
         assert page.table_model.rowCount() == 2
         for key, expected in (("with_text", rows[1:]), ("without_text", rows[:1])):
             page.content_filter.setCurrentIndex(page.content_filter.findData(key))
             page._load_case_artifacts()
             assert page.table_model._search_results == expected
-            assert page.result_summary.text() == "1 artifact(s) matching filters"
+            assert page.headline_label.text() == "1 file matches these filters"
         page._show_all_artifacts()
         assert page.content_filter.currentData() == "all"
         assert page.table_model._search_results == rows

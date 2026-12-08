@@ -38,6 +38,7 @@ from app.artifacts.models import (
     ArtifactChunk,
     ArtifactType,
     Entity,
+    EntityType,
     IndexStatus,
 )
 from app.config import get_config
@@ -412,6 +413,51 @@ class SearchService:
         )
         return set(self.session.execute(stmt).scalars().all())
 
+    def artifact_identifiers(
+        self, case_id: int, artifact_db_id: int, limit: int = 8
+    ) -> list[tuple[IdentifierFilter, int]]:
+        """A file's identifiers, each with the number of files that hold it.
+
+        Paths and timestamps are left out: they do not connect files.
+        """
+        from app.evidence.models import Evidence
+
+        skipped = (EntityType.FILE_PATH, EntityType.TIMESTAMP)
+        own = self.session.execute(
+            select(Entity.entity_type, Entity.normalized_value, Entity.value).where(
+                Entity.case_id == case_id,
+                Entity.artifact_id == artifact_db_id,
+                Entity.entity_type.not_in(skipped),
+                Entity.normalized_value.is_not(None),
+            )
+        ).all()
+        if not own:
+            return []
+        counts = {
+            (kind, value): files
+            for kind, value, files in self.session.execute(
+                select(
+                    Entity.entity_type, Entity.normalized_value,
+                    func.count(func.distinct(Entity.artifact_id)),
+                )
+                .join(Artifact, Entity.artifact_id == Artifact.id)
+                .join(Evidence, Artifact.evidence_id == Evidence.id)
+                .where(
+                    Entity.case_id == case_id,
+                    Evidence.removed_at.is_(None),
+                    Entity.normalized_value.in_([row[1] for row in own]),
+                )
+                .group_by(Entity.entity_type, Entity.normalized_value)
+            ).all()
+        }
+        found = {
+            (kind, normalized): (IdentifierFilter(kind, normalized, value),
+                                 counts.get((kind, normalized), 1))
+            for kind, normalized, value in own
+        }
+        ranked = sorted(found.values(), key=lambda item: (-item[1], item[0].display))
+        return ranked[:limit]
+
     def delete_artifact(
         self, case_id: int, artifact_db_id: int, deleted_by
     ) -> bool:
@@ -497,7 +543,7 @@ class SearchService:
 
         sql = """
             SELECT a.*, bm25(artifacts_fts) as rank,
-                   snippet(artifacts_fts, 2, '[', ']', '…', 12) as content_snippet
+                   snippet(artifacts_fts, 2, '', '', '…', 12) as content_snippet
             FROM artifacts_fts
             JOIN artifacts a ON a.id = artifacts_fts.rowid
             WHERE artifacts_fts MATCH :query

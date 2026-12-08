@@ -1,67 +1,112 @@
-"""Grouped case navigation retains every existing page route."""
-from PySide6.QtWidgets import QStackedWidget, QWidget
+"""The case rail reaches every case page and the shell's account actions."""
+from __future__ import annotations
 
-from app.ui.base import NavList
-from app.ui.main_window import _CASE_GROUPS, _CASE_PAGES, CaseShell
+import pytest
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtWidgets import QMainWindow
+from sqlalchemy.orm import sessionmaker
 
+from app.ui.base import CaseContext
+from app.ui.case_rail import RAIL_ITEMS, rail_key
+from app.ui.main_window import NavigationController
 
-class Page(QWidget):
-    def __init__(self):
-        super().__init__()
-        self.shown = 0
-
-    def on_page_shown(self):
-        self.shown += 1
-
-
-def make_shell():
-    # Exercise navigation without constructing real pages or starting services.
-    shell = CaseShell.__new__(CaseShell)
-    QWidget.__init__(shell)
-    shell.nav_list = NavList([])
-    shell.pages_stack = QStackedWidget()
-    shell._pages_by_key = {key: Page() for key, _ in _CASE_PAGES}
-    for page in shell._pages_by_key.values():
-        shell.pages_stack.addWidget(page)
-    shell._current_key = "overview"
-    shell._expanded_group = None
-    shell._refresh_nav()
-    return shell
+LABELS = ["Board", "Evidence", "Examine", "Files", "Ask AI", "Findings", "Report", "History"]
 
 
-def test_groups_cover_all_routes_and_programmatic_navigation(qt_app):
-    shell = make_shell()
-    keys = [key for _, group, _ in _CASE_GROUPS for key in group]
-    assert sorted(keys) == sorted(key for key, _ in _CASE_PAGES)
-    assert len(keys) == len(set(keys))
-    for key in keys:
-        shell.show_page_by_key(key)
+@pytest.fixture
+def nav(qt_app, case_factory, monkeypatch):
+    from app.db import session as db
+
+    factory = case_factory()
+    engine = factory.session.get_bind()
+    monkeypatch.setattr(db, "_engine", engine)
+    monkeypatch.setattr(db, "_session_factory",
+                        sessionmaker(bind=engine, expire_on_commit=False, autoflush=False))
+    window = QMainWindow()
+    controller = NavigationController(window)
+    yield controller
+    controller.shutdown()
+    window.deleteLater()
+
+
+def test_rail_lists_the_case_stages(nav):
+    rail = nav.case_shell.rail
+    assert [label for _, label in RAIL_ITEMS] == LABELS
+    for key, label in RAIL_ITEMS:
+        button = rail.button(key)
+        assert button.text() == label
+        assert button.accessibleName() == label
+        assert button.focusPolicy() & Qt.FocusPolicy.TabFocus
+
+
+def test_each_button_opens_its_page(nav):
+    shell = nav.case_shell
+    for key, _ in RAIL_ITEMS:
+        shell.rail.button(key).click()
         assert shell.pages_stack.currentWidget() is shell._pages_by_key[key]
-        assert shell._pages_by_key[key].shown == 1
-        row = shell.nav_list.currentIndex().row()
-        kind, value = shell._nav_rows[row]
-        assert value == key if kind == "page" else value == "Overview"
-        shell._refresh_nav()
-        assert shell.nav_list.currentIndex().row() == row
+        assert [k for k, _ in RAIL_ITEMS if shell.rail.button(k).isChecked()] == [key]
+    shell.rail.button("audit").click()
+    assert shell.rail.button("audit").isChecked()
+
+
+def test_entities_belongs_to_the_board(nav):
+    shell = nav.case_shell
+    shell.show_page_by_key("entities")
+    assert shell.pages_stack.currentWidget() is shell.entities_page
+    assert shell.rail.button("overview").isChecked()
+    assert rail_key("entities") == "overview"
+    shell.entities_page.back_button.click()
+    assert shell.pages_stack.currentWidget() is shell.overview_page
     shell.show_page_by_key("unknown")
-    assert shell._current_key == keys[-1]
+    assert shell.pages_stack.currentWidget() is shell.overview_page
 
 
-def test_group_clicks_expose_pages_in_compact_mode(qt_app):
-    shell = make_shell()
-    shell.nav_list.set_collapsed(True)
-    assert [value for _, value in shell._nav_rows] == [
-        "Overview", "Evidence", "Explore", "Investigation", "Report & History"
-    ]
-    for title, keys, _ in _CASE_GROUPS[1:]:
-        row = shell._nav_rows.index(("group", title))
-        shell._on_nav_clicked(shell.nav_list.model.index(row, 0))
-        for key in keys:
-            row = shell._nav_rows.index(("page", key))
-            assert shell.nav_list.model.item(row).toolTip().strip()
-            shell._on_nav_clicked(shell.nav_list.model.index(row, 0))
-            assert shell.pages_stack.currentWidget() is shell._pages_by_key[key]
-        row = shell._nav_rows.index(("group", title))
-        shell._on_nav_clicked(shell.nav_list.model.index(row, 0))
-        assert ("page", keys[0]) not in shell._nav_rows
-        assert shell._nav_rows[shell.nav_list.currentIndex().row()] == ("group", title)
+def test_next_step_marks_one_button(nav):
+    rail = nav.case_shell.rail
+    for step, marked in (("evidence", "evidence"), ("entities", "overview")):
+        rail.set_next_step(step)
+        described = [k for k, _ in RAIL_ITEMS
+                     if "next step" in rail.button(k).accessibleDescription()]
+        assert described == [marked]
+    rail.set_next_step(None)
+    assert not any(rail.button(k).accessibleDescription() for k, _ in RAIL_ITEMS)
+
+
+def test_opening_a_case_marks_its_next_step(nav):
+    nav.case_shell.set_case_context(CaseContext(1, "CASE-1", "Case", "open", "medium", "T"))
+    assert "next step" in nav.case_shell.rail.button("evidence").accessibleDescription()
+
+
+def test_foot_actions_reach_the_global_handlers(nav, monkeypatch):
+    rail = nav.case_shell.rail
+    back, shown = [], []
+    nav.case_shell.back_requested.connect(lambda: back.append(True))
+    rail.mark_button.click()
+    assert back
+
+    nav._stack.setCurrentWidget(nav.case_shell)
+    rail.settings_action.trigger()
+    assert nav._stack.currentWidget() is nav.global_shell
+    assert nav.global_shell.pages_stack.currentWidget() is nav.global_shell.settings_page
+
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "about", lambda *a: shown.append("about"))
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: shown.append("logout") or QMessageBox.StandardButton.No)
+    rail.about_action.trigger()
+    rail.logout_action.trigger()
+    assert shown == ["about", "logout"]
+
+    popped = []
+    monkeypatch.setattr(nav.global_shell.header._bell_menu, "popup", popped.append)
+    rail.notifications_button.click()
+    assert popped and isinstance(popped[0], QPoint)
+
+    rail.set_user("Case Investigator")
+    assert rail.name_action.text() == "Case Investigator"
+
+
+def test_the_sidebar_toggle_leaves_the_rail_alone(nav):
+    width = nav.case_shell.rail.width()
+    nav.case_shell.set_sidebar_collapsed(True)
+    assert nav.case_shell.rail.width() == width

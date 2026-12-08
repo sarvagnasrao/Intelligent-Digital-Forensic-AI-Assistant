@@ -6,16 +6,16 @@ import threading
 from collections.abc import Callable
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPen, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QHBoxLayout,
     QLineEdit,
     QMainWindow,
     QMessageBox,
     QSplitter,
     QStackedWidget,
     QStatusBar,
-    QStyleOptionViewItem,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -33,6 +33,7 @@ from app.ui.base import (
     NavList,
     SidebarWidget,
 )
+from app.ui.case_rail import RAIL_ITEMS, CaseRail
 from app.ui.header_bar import AppHeaderBar
 from app.ui.quick_switcher import QuickSwitcher
 from app.ui.pages import (
@@ -286,53 +287,13 @@ class GlobalShell(QWidget):
                 break
 
 
+# Every case page, in stack order. Entities has no rail button of its own: it is
+# opened from the board.
 _CASE_PAGES = (
-    ("overview", "Overview"),
-    ("evidence", "Evidence"),
-    ("examination", "Examination"),
-    ("artifacts", "Artifacts & Search"),
-    ("ai", "AI Analysis"),
+    *RAIL_ITEMS[:5],
     ("entities", "Entities & Timeline"),
-    ("findings", "Findings"),
-    ("reports", "Reports"),
-    ("audit", "Audit & Custody"),
+    *RAIL_ITEMS[5:],
 )
-
-# Groups organize the sidebar only; page keys and stack order remain stable.
-_CASE_GROUPS = (
-    ("Overview", ("overview",), "overview"),
-    ("Evidence", ("evidence", "examination"), "folder"),
-    ("Explore", ("artifacts", "entities"), "search"),
-    ("Investigation", ("ai", "findings"), "ai"),
-    ("Report & History", ("reports", "audit"), "report"),
-)
-
-
-class _CaseNavDelegate(NavItemDelegate):
-    """Indent pages and mark expandable groups without changing their routes."""
-
-    def paint(self, painter, option, index) -> None:
-        view = self.parent()
-        kind, value = view._case_nav_rows[index.row()]
-        collapsed = bool(getattr(view, "_collapsed", False))
-        adjusted = QStyleOptionViewItem(option)
-        if kind == "page" and not collapsed:
-            adjusted.rect.adjust(18, 0, 0, 0)
-        elif kind == "group" and value != "Overview" and not collapsed:
-            adjusted.rect.adjust(0, 0, -20, 0)
-        super().paint(painter, adjusted, index)
-        if kind == "group" and value != "Overview" and not collapsed:
-            painter.save()
-            painter.setPen(QPen(QColor("#94a3b8"), 1.5))
-            x = option.rect.right() - 20
-            y = option.rect.center().y()
-            if view._case_expanded_group == value:
-                painter.drawLine(x - 4, y - 2, x, y + 2)
-                painter.drawLine(x, y + 2, x + 4, y - 2)
-            else:
-                painter.drawLine(x - 2, y - 4, x + 2, y)
-                painter.drawLine(x + 2, y, x - 2, y + 4)
-            painter.restore()
 
 
 class CaseShell(QWidget):
@@ -345,7 +306,6 @@ class CaseShell(QWidget):
         self.nav = nav_controller
         self._case_context: CaseContext | None = None
         self._current_key = "overview"
-        self._expanded_group: str | None = None
         self._setup_ui()
 
     def get_current_user(self) -> User | None:
@@ -358,40 +318,23 @@ class CaseShell(QWidget):
         return getter() if callable(getter) else None
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # Case header
+        self.rail = CaseRail()
+        self.rail.page_requested.connect(self.show_page_by_key)
+        self.rail.cases_requested.connect(self.back_requested.emit)
+        layout.addWidget(self.rail)
+
+        column = QVBoxLayout()
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        layout.addLayout(column, 1)
+
         self.header = CaseHeaderBar()
         self.header.back_requested.connect(self.back_requested.emit)
-        layout.addWidget(self.header)
-
-        # Content splitter
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setObjectName("NavigationSplitter")
-        splitter.setChildrenCollapsible(False)
-        splitter.setHandleWidth(1)
-        self._splitter = splitter
-        layout.addWidget(splitter, 1)
-
-        # Sidebar with branding
-        self.sidebar = SidebarWidget()
-        sidebar_layout = QVBoxLayout(self.sidebar)
-        sidebar_layout.setContentsMargins(0, 0, 0, 0)
-        sidebar_layout.setSpacing(0)
-
-        # Branding header
-        self.branding = BrandingHeader()
-        self.branding.toggle_requested.connect(self._toggle_sidebar)
-        sidebar_layout.addWidget(self.branding)
-
-        self.nav_list = NavList([])
-        self.nav_list.clicked.connect(self._on_nav_clicked)
-        self._refresh_nav()
-        sidebar_layout.addWidget(self.nav_list, 1)
-
-        splitter.addWidget(self.sidebar)
+        column.addWidget(self.header)
 
         # Pages stack
         self.pages_stack = QStackedWidget()
@@ -419,54 +362,26 @@ class CaseShell(QWidget):
         self.overview_page.next_action_requested.connect(self.show_page_by_key)
         self.overview_page.edit_case_requested.connect(self._edit_current_case)
         self.evidence_page.examine_requested.connect(self._start_examination_for)
+        self.entities_page.back_requested.connect(
+            lambda: self.show_page_by_key("overview")
+        )
 
-        splitter.addWidget(self.pages_stack)
-        splitter.setSizes([260, 800])
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        self.set_sidebar_collapsed(bool(getattr(self.nav, "sidebar_collapsed", False)))
-
-    def _toggle_sidebar(self) -> None:
-        collapsed = not self.sidebar.collapsed
-        self.nav.sidebar_collapsed = collapsed
-        for shell in (self.nav.global_shell, self.nav.case_shell):
-            shell.set_sidebar_collapsed(collapsed)
+        column.addWidget(self.pages_stack, 1)
+        self.rail.set_current(self._current_key)
 
     def set_sidebar_collapsed(self, collapsed: bool) -> None:
-        self.sidebar.collapsed = collapsed
-        self.branding.set_collapsed(collapsed)
-        self.nav_list.set_collapsed(collapsed)
-        width = 68 if collapsed else 260
-        self._splitter.setSizes([width, max(1, self._splitter.width() - width)])
-
-    def _on_nav_clicked(self, index):
-        if not index.isValid():
-            return
-        row = index.row()
-        if not 0 <= row < len(self._nav_rows):
-            return
-        kind, value = self._nav_rows[row]
-        if kind == "group":
-            group = next(group for group in _CASE_GROUPS if group[0] == value)
-            if len(group[1]) == 1:
-                self.show_page_by_key(group[1][0])
-            else:
-                self._expanded_group = None if self._expanded_group == value else value
-                self._refresh_nav()
-        else:
-            self.show_page_by_key(value)
+        """The rail has one width; the global shell's toggle has nothing to do here."""
 
     def show_page_by_key(self, key: str) -> None:
-        """Switch case page by key, keeping the sidebar selection in sync."""
+        """Switch case page by key, keeping the rail selection in sync."""
         page = getattr(self, "_pages_by_key", {}).get(key)
         if page is None:
             return
 
         self.pages_stack.setCurrentWidget(page)
         self._current_key = key
-        group = next(group for group in _CASE_GROUPS if key in group[1])
-        self._expanded_group = group[0] if len(group[1]) > 1 else None
-        self._refresh_nav()
+        self.rail.set_current(key)
+        self._update_next_step()
         # Pages that read from the database reload when they are opened, so
         # evidence/jobs created elsewhere show up without pressing Refresh.
         on_shown = getattr(page, "on_page_shown", None)
@@ -480,33 +395,23 @@ class CaseShell(QWidget):
         if callable(starter):
             starter(evidence_pk)
 
-    def _refresh_nav(self) -> None:
-        titles = dict(_CASE_PAGES)
-        if not isinstance(self.nav_list.itemDelegate(), _CaseNavDelegate):
-            self.nav_list.setItemDelegate(_CaseNavDelegate(self.nav_list))
-        self._nav_rows = []
-        entries = []
-        for title, keys, icon in _CASE_GROUPS:
-            self._nav_rows.append(("group", title))
-            entries.append((tr("Evidence & Examination" if title == "Evidence" else title), icon))
-            if title == self._expanded_group and len(keys) > 1:
-                for key in keys:
-                    self._nav_rows.append(("page", key))
-                    entries.append((tr(titles[key]), NavItemDelegate.ICONS[titles[key]]))
-        self.nav_list._case_nav_rows = self._nav_rows
-        self.nav_list._case_expanded_group = self._expanded_group
-        self.nav_list.set_entries(entries)
-        active_group = next(title for title, keys, _ in _CASE_GROUPS if self._current_key in keys)
-        for row, (kind, value) in enumerate(self._nav_rows):
-            if (kind == "page" and value == self._current_key) or (
-                kind == "group" and value == active_group and self._expanded_group != value
-            ):
-                self.nav_list.setCurrentIndex(self.nav_list.model.index(row, 0))
-                break
+    def _update_next_step(self) -> None:
+        """Dot the rail button for the next thing this case needs."""
+        service = getattr(self, "_case_overview_service", None)
+        case_id = getattr(self._case_context, "case_id", 0)
+        key = None
+        if service is not None and case_id:
+            try:
+                service.session.expire_all()
+                key = service.get_case_overview(case_id)["next_action"]["key"]
+            except Exception:  # a hint must never stop navigation
+                logging.getLogger(__name__).warning(
+                    "Could not read the next step", exc_info=True
+                )
+        self.rail.set_next_step(key)
 
     def retranslate(self) -> None:
         """Re-apply the active language to the case shell."""
-        self._refresh_nav()
         retranslate_widgets(self)
 
     def _edit_current_case(self) -> None:
@@ -585,6 +490,7 @@ class CaseShell(QWidget):
             context.case_id_str, context.title, context.status,
             context.priority, context.investigator
         )
+        self._update_next_step()
         # Pass context to all pages
         for page in self._pages_by_key.values():
             if hasattr(page, "set_case_context"):
@@ -726,11 +632,25 @@ class NavigationController(QObject):
         self.global_shell.open_case_requested.connect(self.open_case)
         self.global_shell.logout_requested.connect(self.logout)
         self.case_shell.back_requested.connect(self.show_global)
+        rail = self.case_shell.rail
+        rail.settings_requested.connect(self._show_settings)
+        rail.about_requested.connect(self.global_shell._show_about)
+        rail.logout_requested.connect(self.logout)
+        rail.notifications_requested.connect(
+            self.global_shell.header.popup_notifications
+        )
+
+    def _show_settings(self) -> None:
+        self.show_global()
+        self.global_shell.show_page_by_key("settings")
 
     def set_user(self, user: User):
         self._current_user = user
         self.global_shell.case_mgmt_page.set_user(user)
         self.global_shell.header.set_user(user)
+        self.case_shell.rail.set_user(
+            getattr(user, "full_name", None) or getattr(user, "username", "")
+        )
         # Filter the sidebar for the role and return to the landing page.
         self.global_shell.set_user(user)
         self.show_global()
@@ -808,6 +728,7 @@ class NavigationController(QObject):
         if runner is not None:
             runner.stop()
         self.global_shell.header.set_user(None)
+        self.case_shell.rail.set_user("")
         self.global_shell.header.clear_notifications()
         # Rebuild the sidebar for the signed-out state (no admin pages).
         self.global_shell.set_user(None)

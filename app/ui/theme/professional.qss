@@ -1315,6 +1315,8 @@ QFrame#CaseRail QToolButton:hover { background: @bg-tertiary; color: @text-prima
 QFrame#CaseRail QToolButton:focus { border-color: @accent; }
 QFrame#CaseRail QToolButton:checked { background: @brass-tint; color: @brass; }
 QFrame#CaseRail QLabel#RailDot { color: @brass; background: transparent; }
+QFrame#CaseRail QToolButton#RailMark { border: 1px solid @brass; color: @brass; font-weight: 700; }
+QFrame#CaseRail QToolButton::menu-indicator { image: none; width: 0; }
 QFrame#CaseTopBar { background: @bg-secondary; border-bottom: 1px solid @border-default; }
 QPushButton#SealChip, QLabel#AIChip { border-radius: 8px; padding: 0 12px; min-height: 28px; }
 QPushButton#SealChip[tone="good"] { background: @seal-bg; border: 1px solid @seal-border; color: @good; }

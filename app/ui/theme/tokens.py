@@ -17,6 +17,7 @@ from app.ui.theme.palettes import Palette
 
 # Legacy attribute name -> palette field. Existing call sites keep working.
 _COLOR_FIELDS: dict[str, str] = {
+    "BRASS": "brass",
     "PRIMARY": "accent_strong",
     "PRIMARY_HOVER": "accent_hover",
     "PRIMARY_PRESSED": "accent_pressed",

@@ -376,6 +376,10 @@ class AppHeaderBar(ThemedWidget, QWidget):
         )
         self._rebuild_bell_menu()
 
+    def popup_notifications(self, position) -> None:
+        """Open the bell menu where another shell's bell button is."""
+        self._bell_menu.popup(position)
+
     def clear_notifications(self) -> None:
         self._notifications.clear()
         self._rebuild_bell_menu()

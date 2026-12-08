@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -77,6 +77,8 @@ class _ScrollableDescription(QLabel):
 class EntitiesTimelinePage(ResponsivePage):
     """Entities, relationships, timeline and the analysis queue."""
 
+    back_requested = Signal()
+
     def __init__(self, parent: QWidget | None = None):
         self.case_context: CaseContext | None = None
         self.analysis_service = None
@@ -122,6 +124,9 @@ class EntitiesTimelinePage(ResponsivePage):
         layout.setContentsMargins(Spacing.LG, Spacing.LG, Spacing.LG, Spacing.LG)
         layout.setSpacing(Spacing.MD)
 
+        self.back_button = QPushButton("Back to board")
+        self.back_button.clicked.connect(self.back_requested.emit)
+        layout.addWidget(self.back_button, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self._build_status_bar())
 
         self.tabs = QTabWidget()

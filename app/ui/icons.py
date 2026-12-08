@@ -9,6 +9,10 @@ from PySide6.QtSvg import QSvgRenderer
 
 # Coordinates share a 24px canvas, rounded strokes and no colour font dependency.
 PATHS = {
+    "cube": '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9ZM4 7.5l8 4.5 8-4.5M12 12v9"/>',
+    "flask": '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M8 15h8"/>',
+    "flag": '<path d="M5 21V4h12l-2 4 2 4H5"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     "folder": '<path d="M3 7V5h6l2 2h10v12H3Z"/>',
     "audit": '<rect x="5" y="4" width="14" height="17" rx="2"/>'
              '<path d="M9 4V2h6v2M9 9h6M9 13h6M9 17h4"/>',

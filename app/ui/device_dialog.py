@@ -64,7 +64,8 @@ class DeviceDialog(QDialog):
         self.links = QLabel()
         self.links.setWordWrap(True)
         self.links.setTextFormat(Qt.TextFormat.PlainText)
-        details_layout.addWidget(self.links)
+        # Above the leads, so a new link is visible without scrolling.
+        details_layout.insertWidget(0, self.links)
         details_layout.addStretch()
         details.setWidget(details_content)
         layout.addWidget(details, 1)

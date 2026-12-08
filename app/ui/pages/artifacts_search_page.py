@@ -761,7 +761,9 @@ class ArtifactDetailPane(QFrame):
         if self._artifact is None:
             return
         dialog = ArtifactDocumentDialog(self._artifact, self._query, self)
-        dialog.showMaximized()
+        # showMaximized() before exec() leaves a minimum-size box in the screen corner.
+        dialog.setWindowState(Qt.WindowState.WindowMaximized)
+        dialog.maximize_button.setText("❐  Restore")
         dialog.exec()
 
     def _copy_artifact_id(self):

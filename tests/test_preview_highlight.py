@@ -35,3 +35,29 @@ def test_viewer_marks_the_whole_identifier(qt_app):
     dialog = ArtifactDocumentDialog(_artifact(), PHONE)
 
     assert _marked(dialog.text_view) == [PHONE]
+
+
+def test_viewer_opens_maximized(qt_app, monkeypatch):
+    # Only QT_QPA_PLATFORM=windows can fail this; offscreen does not reproduce it.
+    from PySide6.QtCore import QTimer
+
+    from app.ui.pages.artifacts_search_page import ArtifactDetailPane, ArtifactDocumentDialog
+
+    seen = []
+
+    def run(dialog):
+        def look():
+            seen.append((dialog.size(), dialog.screen().availableGeometry().size()))
+            dialog.accept()
+
+        QTimer.singleShot(200, look)
+        return real(dialog)
+
+    real = ArtifactDocumentDialog.exec
+    monkeypatch.setattr(ArtifactDocumentDialog, "exec", run)
+    pane = ArtifactDetailPane()
+    pane.set_artifact(_artifact())
+    pane.expand_button.click()
+
+    (size, screen), = seen
+    assert size.width() >= screen.width() - 20

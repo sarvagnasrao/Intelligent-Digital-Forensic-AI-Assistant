@@ -5,6 +5,7 @@ text. Ticks are not stored: they last as long as the widget does.
 """
 from __future__ import annotations
 
+import html
 import re
 from datetime import datetime
 
@@ -21,9 +22,11 @@ from PySide6.QtWidgets import (
 )
 
 from app.ai.claims import Segment, split_claims
+from app.analysis.extractors import extract_entities
+from app.analysis.relationships import PAIRING_EXCLUDED_TYPES
 from app.ui.base import ElidedLabel
 from app.ui.markdown import MarkdownView, looks_like_markdown
-from app.ui.theme.tokens import Spacing
+from app.ui.theme.tokens import Color, Spacing
 from app.util.time import format_local_date
 
 _LABEL = re.compile(r"\s*\[Source\s+(\d+(?:\s*,\s*\d+)*)\]", re.IGNORECASE)
@@ -120,14 +123,19 @@ class ClaimAnswerView(QWidget):
         box = QCheckBox()
         box.setAccessibleName(f"Checked against source: {text}")
         layout.addWidget(box, 0, Qt.AlignmentFlag.AlignTop)
-        layout.addWidget(_label(text), 1)
+        column = QVBoxLayout()
+        column.addWidget(_label(text))
+        badges = QHBoxLayout()  # under the sentence, not across the row from it
+        column.addLayout(badges)
+        layout.addLayout(column, 1)
         for number in segment.sources:
             badge = QPushButton(str(number))
             badge.setObjectName("SourceBadge")
             badge.setAccessibleName(f"Show source {number}")
             badge.setCursor(Qt.CursorShape.PointingHandCursor)
             badge.clicked.connect(lambda _=False, n=number: self.source_clicked.emit(n))
-            layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
+            badges.addWidget(badge)
+        badges.addStretch(1)
         state = QLabel("Not checked")
         state.setObjectName("Faint")
         layout.addWidget(state, 0, Qt.AlignmentFlag.AlignTop)
@@ -171,6 +179,40 @@ def _when(value: str | None) -> str:
         return "no date"
 
 
+def _passage(snippet: str, limit: int = 200) -> QLabel:
+    """A passage cut to size around its identifiers, which are marked."""
+
+    def identifiers(text: str):
+        return [e for e in extract_entities(text) if e.entity_type not in PAIRING_EXCLUDED_TYPES]
+
+    if len(snippet) > limit:
+        found = identifiers(snippet)
+        start = max(0, found[0].start - 60) if found and found[0].end > limit - 3 else 0
+        cut = snippet[start:start + limit - 3]
+        tail = "..." if start + len(cut) < len(snippet) else ""
+        snippet = ("..." if start else "") + cut + tail
+
+    marks = identifiers(snippet)
+    label = _label(snippet, "Mono")
+    if not marks:
+        return label
+    parts, done = [], 0
+    for mark in sorted(marks, key=lambda e: e.start):
+        if mark.start < done:
+            continue
+        parts.append(html.escape(snippet[done:mark.start]))
+        parts.append(
+            f'<span style="color:{Color.BRASS.name()}; font-weight:700">'
+            f"{html.escape(snippet[mark.start:mark.end])}</span>"
+        )
+        done = mark.end
+    parts.append(html.escape(snippet[done:]))
+    # Everything from evidence is escaped above; only the spans are markup.
+    label.setTextFormat(Qt.TextFormat.RichText)
+    label.setText("".join(parts))
+    return label
+
+
 class SourceCard(QFrame):
     """One passage that was sent to the model."""
 
@@ -197,10 +239,8 @@ class SourceCard(QFrame):
         layout.addLayout(head)
 
         snippet = " ".join(str(citation.get("snippet") or "").split())
-        if len(snippet) > 200:
-            snippet = snippet[:197] + "..."
         if snippet:
-            layout.addWidget(_label(snippet, "Mono"))
+            layout.addWidget(_passage(snippet))
 
         db_id = citation.get("db_id")
         if isinstance(db_id, int):

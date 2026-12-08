@@ -332,3 +332,31 @@ def test_copy_is_offered_only_when_there_is_an_answer(qt_app, case):
     page._reset_conversation()
     assert not page.copy_btn.isEnabled()
     page.deleteLater()
+
+
+def test_source_numbers_sit_under_their_claim_not_across_the_row(qt_app):
+    view = ClaimAnswerView("Short one [Source 1].", [cite(1)])
+    view.resize(900, 300)
+    view.show()
+    qt_app.processEvents()
+    label = next(w for w in view.findChildren(QLabel) if w.text() == "Short one.")
+    badge = next(b for b in view.findChildren(QPushButton) if b.objectName() == "SourceBadge")
+    assert badge.y() >= label.geometry().bottom()
+    assert badge.x() == label.x()
+    view.close()
+
+
+def test_identifiers_in_a_passage_are_marked_and_markup_stays_literal(qt_app):
+    card = SourceCard({**cite(1), "snippet": "<img src=x> sent to 10.0.4.17 at night"})
+    label = card.findChild(QLabel, "Mono")
+    assert label.textFormat() == Qt.TextFormat.RichText
+    assert ">10.0.4.17</span>" in label.text()
+    assert "&lt;img src=x&gt;" in label.text()
+    assert "<img" not in label.text()
+    card.deleteLater()
+
+
+def test_a_late_identifier_is_still_in_the_passage_shown(qt_app):
+    card = SourceCard({**cite(1), "snippet": "word " * 80 + "mail evil@x.com now"})
+    assert "evil@x.com" in card.findChild(QLabel, "Mono").text()
+    card.deleteLater()

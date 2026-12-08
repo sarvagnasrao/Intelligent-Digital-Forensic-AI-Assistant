@@ -22,13 +22,18 @@ class _Point(QPushButton):
         self.full_text = text
         self.item = item
         self.setObjectName(kind)
-        self.setFixedSize(_WIDTH, _HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         # Evidence supplies these strings: tooltips read markup, buttons read "&".
         self.setToolTip(html.escape(tip))
         self.setAccessibleName(name)
-        shown = self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle, _WIDTH - 26)
+        self.fit(_WIDTH)
+
+    def fit(self, width: int) -> None:
+        self.setFixedSize(width, _HEIGHT)
+        shown = self.fontMetrics().elidedText(
+            self.full_text, Qt.TextElideMode.ElideMiddle, width - 26
+        )
         self.setText(shown.replace("&", "&&"))
 
 
@@ -123,6 +128,8 @@ class LinkMapWidget(QWidget):
         middle = QPointF(self.width() / 2, self.height() / 2)
         across = (self.width() - _WIDTH) / 2 - 4
         down = (self.height() - _HEIGHT) / 2 - 4
+        for point in self._points:
+            point.fit(_WIDTH)
         self._move(self._points[0], middle)
         ring = self._points[1:]
         for index, point in enumerate(ring):
@@ -130,10 +137,30 @@ class LinkMapWidget(QWidget):
             self._move(point, QPointF(
                 middle.x() + across * math.cos(angle), middle.y() + down * math.sin(angle)
             ))
+        if self._overlaps():
+            self._place_in_columns(middle)
+
+    def _overlaps(self) -> bool:
+        boxes = [point.geometry() for point in self._points]
+        return any(a.intersects(b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
+
+    def _place_in_columns(self, middle: QPointF) -> None:
+        """A full ring does not fit a small map: stack the points either side."""
+        width = min(_WIDTH, (self.width() - 16) // 3)
+        for point in self._points:
+            point.fit(width)
+        self._move(self._points[0], middle)
+        ring = self._points[1:]
+        half = math.ceil(len(ring) / 2)
+        for side, column in ((width / 2 + 2, ring[:half]),
+                             (self.width() - width / 2 - 2, ring[half:])):
+            gap = self.height() / max(1, len(column))
+            for row, point in enumerate(column):
+                self._move(point, QPointF(side, gap * (row + 0.5)))
 
     @staticmethod
     def _move(point: QWidget, centre: QPointF) -> None:
-        point.move(round(centre.x() - _WIDTH / 2), round(centre.y() - _HEIGHT / 2))
+        point.move(round(centre.x() - point.width() / 2), round(centre.y() - _HEIGHT / 2))
 
     def resizeEvent(self, event):  # noqa: N802
         self._place()

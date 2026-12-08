@@ -648,7 +648,7 @@ class SettingsPage(ResponsivePage):
         _card, grid = self._add_card(
             layout, "Chat connections",
             "Manage chat connections and enable individual models. Cloud models need an API key "
-            "to appear in AI Analysis. Changes are kept only after Save Settings. "
+            "to appear in Ask AI. Changes are kept only after Save Settings. "
             "These choices do not change background analysis or embeddings.",
         )
         grid.setProperty("settingsRows", False)
@@ -693,7 +693,7 @@ class SettingsPage(ResponsivePage):
         provider_layout.addWidget(actions)
         _models_section, model_grid = self._add_card(
             layout, "Chat models",
-            "Enable models for AI Analysis. Select a model to target its provider actions.")
+            "Enable models for Ask AI. Select a model to target its provider actions.")
         model_grid.addWidget(models, 0, 0, 1, 2)
         self.connection_dialog = QDialog(self)
         self.connection_dialog.setWindowTitle("Manage provider")
@@ -764,7 +764,7 @@ class SettingsPage(ResponsivePage):
         self.connection_test_status.setWordWrap(True)
         dialog_layout.addWidget(self.connection_test_btn)
         dialog_layout.addWidget(self.connection_test_status)
-        self.connection_enabled = QCheckBox("Enable this connection in AI Analysis")
+        self.connection_enabled = QCheckBox("Enable this connection in Ask AI")
         dialog_layout.addWidget(self.connection_enabled)
         done = QPushButton("Done")
         done.clicked.connect(self.connection_dialog.accept)

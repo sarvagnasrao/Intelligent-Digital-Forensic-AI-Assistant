@@ -1018,7 +1018,7 @@ class SearchService:
                         "error": (
                             "Cloud embeddings are selected, but this case has not "
                             "consented to sending evidence text to a cloud provider. "
-                            "Record consent in AI Analysis first."
+                            "Record consent in Ask AI first."
                         ),
                     }
             from app.evidence.models import Evidence

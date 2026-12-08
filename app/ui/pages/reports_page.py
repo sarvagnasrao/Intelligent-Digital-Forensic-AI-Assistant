@@ -499,7 +499,8 @@ class ReportTemplatesDialog(QDialog):
         warning = ""
         if missing_core:
             warning = (
-                "<p style='color:#f59e0b;'><b>Court checklist:</b> this template omits "
+                f"<p style='color:{Color.WARNING.name()};'>"
+                "<b>Court checklist:</b> this template omits "
                 + html.escape(", ".join(missing_core))
                 + ". Review which sections are needed for the intended purpose.</p>"
             )

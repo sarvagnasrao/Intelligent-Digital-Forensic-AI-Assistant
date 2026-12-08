@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 from PySide6.QtGui import QColor
@@ -166,3 +167,18 @@ def test_readable_text_roles_meet_contrast(palette):
             assert _contrast(getattr(palette, role), surface) >= 4.5, role
     assert _contrast(palette.on_accent, palette.accent) >= 4.5
     assert _contrast(palette.button_text, palette.button_bg) >= 4.5
+
+
+def test_no_colour_literals_outside_the_palettes():
+    """A literal colour cannot follow the theme."""
+    ui = Path(__file__).resolve().parents[1] / "app" / "ui"
+    literal = re.compile(r"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
+    found = [
+        f"{path.relative_to(ui).as_posix()}:{number}: {line.strip()}"
+        for path in sorted(ui.rglob("*.py"))
+        if path.name != "palettes.py"
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if literal.search(line)
+    ]
+
+    assert not found, "\n".join(found)

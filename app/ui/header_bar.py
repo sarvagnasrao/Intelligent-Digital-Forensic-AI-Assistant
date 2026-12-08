@@ -209,7 +209,7 @@ class AppHeaderBar(ThemedWidget, QWidget):
     def _badge_qss(self) -> str:
         return f"""
             QLabel#NotificationBadge {{
-                color: #FFFFFF;
+                color: {Color.TEXT_INVERSE.name()};
                 background-color: {Color.ERROR.name()};
                 border: 1px solid {Color.BG_PRIMARY.name()};
                 border-radius: 8px;

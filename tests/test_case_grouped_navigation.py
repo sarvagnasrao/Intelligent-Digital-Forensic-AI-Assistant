@@ -110,3 +110,24 @@ def test_the_sidebar_toggle_leaves_the_rail_alone(nav):
     width = nav.case_shell.rail.width()
     nav.case_shell.set_sidebar_collapsed(True)
     assert nav.case_shell.rail.width() == width
+
+
+def test_no_message_names_a_page_by_its_old_title():
+    """"Index it on the X page" is useless when no button says X."""
+    import ast
+    import re
+    from pathlib import Path
+
+    old = re.compile(r"AI Analysis|Artifacts & Search|Audit & Custody")
+    found = []
+    for path in Path("app").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        # base.NavItemDelegate keys its icon fallback by title; nobody reads those.
+        skipped = {id(key) for node in ast.walk(tree) if isinstance(node, ast.Dict)
+                   for key in node.keys}
+        skipped |= {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+        found += [f"{path}:{node.lineno}" for node in ast.walk(tree)
+                  if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                  and id(node) not in skipped and old.search(node.value)]
+
+    assert not found

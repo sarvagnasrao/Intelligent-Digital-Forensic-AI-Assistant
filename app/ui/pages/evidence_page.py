@@ -1205,7 +1205,7 @@ class EvidenceDetailPane(QFrame):
             line.setProperty("sectionHint", True)
             layout.addWidget(line)
 
-        total = QLabel(f"{len(evidence.custody_events)} events in Audit & Custody")
+        total = QLabel(f"{len(evidence.custody_events)} events in History")
         total.setProperty("sectionHint", True)
         layout.addWidget(total)
         self._body_layout.addWidget(box)

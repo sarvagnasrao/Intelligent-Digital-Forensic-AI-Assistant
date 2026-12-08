@@ -724,7 +724,7 @@ class FindingsPage(ResponsivePage):
         if callable(navigate):
             navigate("ai")
         else:
-            QMessageBox.information(self, "AI Analysis", "Open AI Analysis to save an answer as a draft finding.")
+            QMessageBox.information(self, "Ask AI", "Open Ask AI to save an answer as a draft finding.")
 
     def _on_new_identity(self):
         if not self.finding_service or not self.case_context:

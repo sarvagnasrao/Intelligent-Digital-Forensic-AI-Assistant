@@ -211,7 +211,7 @@ old `models/` folder are no longer part of the runtime.
 
 ### Case-Scoped Navigation
 - **Global Shell**: Case management dashboard (no case context)
-- **Case Shell**: 9-page sidebar (Overview, Evidence, Examination, Artifacts & Search, AI Analysis, Entities & Timeline, Findings, Reports, Audit & Custody)
+- **Case Shell**: icon rail with 8 pages (Board, Evidence, Examine, Files, Ask AI, Findings, Report, History); Entities & Timeline opens from the Board; the time spine sits under the case top bar. Page keys are unchanged (`overview`, `artifacts`, `ai`, `audit`, ...)
 - **CaseContext** object passed to case-scoped pages - no case selectors in case shell
 
 ### Async Worker Communication

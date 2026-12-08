@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
     QListView,
     QProgressBar,
     QPushButton,
@@ -299,74 +298,6 @@ class NavItemDelegate(QStyledItemDelegate):
                                                 text_rect.width()),
             )
         painter.restore()
-
-
-class HeaderBar(QFrame):
-    """Top header bar for global shell."""
-
-    def __init__(self, title: str = "Case Management", parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setObjectName("HeaderBar")
-        self.setFixedHeight(56)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(Spacing.LG, 0, Spacing.LG, 0)
-        layout.setSpacing(Spacing.SM)
-
-        # Logo + Title
-        logo_label = QLabel()
-        logo_label.setFixedSize(28, 28)
-        logo_label.setStyleSheet("""
-            background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #3b82f6, stop:1 #60a5fa);
-            border-radius: 6px;
-        """)
-        logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        logo_label.setText("🔍")
-        logo_label.setFont(QFont(Typography.FONT_FAMILY, 14))
-        layout.addWidget(logo_label)
-
-        self.title_label = QLabel(title)
-        self.title_label.setFont(QFont(Typography.FONT_FAMILY, Typography.HEADING_LG[0], Typography.HEADING_LG[1]))
-        layout.addWidget(self.title_label)
-
-        # Global search
-        self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Search cases, evidence, artifacts...")
-        self.search_input.setProperty("search", True)
-        self.search_input.setMinimumWidth(180)
-        self.search_input.setMaximumWidth(420)
-        self.search_input.setFixedHeight(36)
-        layout.addWidget(self.search_input, 1)
-
-        # Right side group: notification + user menu
-        right_group = QWidget()
-        right_layout = QHBoxLayout(right_group)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(Spacing.SM)
-        right_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-
-        # Notification button
-        self.notif_btn = QPushButton()
-        self.notif_btn.setObjectName("IconButton")
-        self.notif_btn.setFixedSize(36, 36)
-        self.notif_btn.setText("🔔")
-        self.notif_btn.setProperty("ghost", True)
-        right_layout.addWidget(self.notif_btn)
-
-        # User menu
-        self.user_btn = QPushButton()
-        self.user_btn.setObjectName("UserButton")
-        self.user_btn.setFixedHeight(36)
-        self.user_btn.setText("  👤  Investigator  ▾")
-        self.user_btn.setProperty("ghost", True)
-        right_layout.addWidget(self.user_btn)
-
-        layout.addWidget(right_group)
-
-    def set_title(self, title: str):
-        """Update the header title."""
-        self.title_label.setText(title)
 
 
 class ElidedLabel(QLabel):

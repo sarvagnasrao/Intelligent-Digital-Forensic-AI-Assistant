@@ -1094,6 +1094,7 @@ QLabel#StatTitle {
     font-size: 12px;
 }
 QLabel[pageTitle="true"] {
+    font-family: "Bahnschrift", "Segoe UI";
     font-size: 22px;
     font-weight: 600;
 }

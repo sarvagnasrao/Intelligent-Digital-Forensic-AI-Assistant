@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QColor, QFont, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QAction, QFont, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -144,7 +144,7 @@ class UserTableModel(QStandardItemModel):
                 item.setEditable(False)
                 item.setToolTip(item.text())
             items[4].setForeground(
-                QColor("#34d399") if row.is_active else QColor(Color.TEXT_MUTED.name())
+                Color.SUCCESS if row.is_active else Color.TEXT_MUTED
             )
             self.appendRow(items)
 
@@ -237,7 +237,7 @@ class UserDialog(QDialog):
 
         self._error_label = QLabel()
         self._error_label.setWordWrap(True)
-        self._error_label.setStyleSheet("color: #f87171; font-size: 12px;")
+        self._error_label.setObjectName("ProofMissing")
         self._error_label.hide()
         layout.addWidget(self._error_label)
 
@@ -377,7 +377,7 @@ class PasswordResetDialog(QDialog):
 
         self._error_label = QLabel()
         self._error_label.setWordWrap(True)
-        self._error_label.setStyleSheet("color: #f87171; font-size: 12px;")
+        self._error_label.setObjectName("ProofMissing")
         self._error_label.hide()
         layout.addWidget(self._error_label)
 

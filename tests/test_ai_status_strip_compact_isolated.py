@@ -6,6 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
 from app.ui.pages.ai_analysis_page import STATUS_COLORS, StatusStrip
+from app.ui.theme.tokens import Color
 
 
 def test_status_strip_states_and_actions():
@@ -16,7 +17,7 @@ def test_status_strip_states_and_actions():
         strip.set_status(service, state, tooltip="Synthetic detail")
         label = strip.services[service]
         assert label.property("status") == state
-        assert STATUS_COLORS[state] in label.text()
+        assert getattr(Color, STATUS_COLORS[state]).name() in label.text()
         assert service in label.accessibleName()
         assert "Synthetic detail" in label.toolTip()
 

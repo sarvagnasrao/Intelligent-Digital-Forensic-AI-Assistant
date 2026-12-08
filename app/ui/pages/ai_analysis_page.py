@@ -199,12 +199,13 @@ STATUS_WORDS = {
     "checking": "Checking",
     "unknown": "Unknown",
 }
+# Colour token names, resolved against the theme when the strip is drawn.
 STATUS_COLORS = {
-    "ok": "#27864a",
-    "error": "#c83b3b",
-    "partial": "#b57800",
-    "checking": "#b57800",
-    "unknown": "#747d88",
+    "ok": "GOOD",
+    "error": "BAD",
+    "partial": "BRASS",
+    "checking": "BRASS",
+    "unknown": "TEXT_MUTED",
 }
 
 ARTIFACT_REFERENCE = re.compile(r"\bART-\d+-[A-Za-z0-9]+\b", re.IGNORECASE)
@@ -569,7 +570,7 @@ class StatusStrip(QFrame):
             "Qdrant": f"Vector database at {config.qdrant.url}.",
             "Index": "Embedded artifacts for this case. When this is empty, "
                      "retrieval falls back to keyword search. Index on the "
-                     "Artifacts & Search page.",
+                     "Files page.",
         }
 
         self.services: dict[str, QLabel] = {}
@@ -629,7 +630,7 @@ class StatusStrip(QFrame):
         if label is None:
             return
         text = f"{service} · {detail or STATUS_WORDS.get(state, STATUS_WORDS['unknown'])}"
-        color = STATUS_COLORS.get(state, STATUS_COLORS["unknown"])
+        color = getattr(Color, STATUS_COLORS.get(state, STATUS_COLORS["unknown"])).name()
         label.setText(f'<span style="color: {color};">●</span> {escape(text)}')
         label.setAccessibleName(text)
         label.setProperty("status", state)
@@ -960,7 +961,7 @@ class StatusCheckWorker(QObject):
             )
             + (f" ({points} Qdrant point(s) in {collection})." if points is not None
                else f" (collection {collection} does not exist yet).")
-            + " Index on the Artifacts & Search page; keyword search is used "
+            + " Index on the Files page; keyword search is used "
               "until then."
         )
         if total == 0:
@@ -2210,7 +2211,7 @@ class AIAnalysisPage(ResponsivePage):
                 )
             return (
                 "This case is only partly embedded, so answers combine keyword "
-                "and semantic retrieval. Index it on the Artifacts & Search page "
+                "and semantic retrieval. Index it on the Files page "
                 "for full semantic search."
             )
         if index == "unknown":

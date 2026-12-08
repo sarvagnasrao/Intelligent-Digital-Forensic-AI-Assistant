@@ -69,6 +69,7 @@ class ToolsPage(ResponsivePage):
         # Header with title and primary action
         header = QHBoxLayout()
         title = QLabel("Tools & Diagnostics")
+        title.setProperty("pageTitle", True)
         title.setFont(QFont(Typography.FONT_FAMILY, Typography.HEADING_LG[0], Typography.HEADING_LG[1]))
         header.addWidget(title)
         header.addStretch()

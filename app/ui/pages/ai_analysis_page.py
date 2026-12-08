@@ -14,6 +14,7 @@ import httpx
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFrame,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -33,11 +35,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ai.claims import ask_next
 from app.auth.models import UserRole
 from app.config import cloud_api_key, connection_api_key, get_config
 from app.ui import qt_threads
 from app.ui.base import CaseContext, ResponsivePage
 from app.ui.case_topbar import ai_chip_state
+from app.ui.claim_view import ClaimAnswerView, SourceCard
 from app.ui.layouts import DETAIL_PANE_MAX_WIDTH, configure_detail_pane, configure_detail_splitter
 from app.ui.markdown import MarkdownView, looks_like_markdown
 from app.ui.theme.tokens import Color, Spacing, Typography
@@ -274,26 +278,15 @@ class ChatMessageWidget(QFrame):
         bubble_layout.setSpacing(Spacing.XS)
 
         if is_user:
-            bubble.setStyleSheet(f"""
-                QFrame {{
-                    background: {Color.PRIMARY.name()};
-                    border-radius: {Spacing.MD}px;
-                }}
-            """)
             msg = QLabel(text)
-            msg.setFont(QFont(Typography.FONT_FAMILY, Typography.BODY_MD[0]))
-            msg.setStyleSheet("color: white; background: transparent; border: none;")
+            msg.setObjectName("Headline")
             msg.setWordWrap(True)
+            msg.setMinimumWidth(0)
+            msg.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             # Model output and evidence text must never be interpreted as HTML.
             msg.setTextFormat(Qt.TextFormat.PlainText)
             msg.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            bubble_layout.addWidget(msg)
-
-            # Right align
-            wrapper = QHBoxLayout()
-            wrapper.addStretch()
-            wrapper.addWidget(bubble)
-            layout.addLayout(wrapper)
+            layout.addWidget(msg)
         else:
             bubble.setStyleSheet(f"""
                 QFrame {{
@@ -402,7 +395,9 @@ class PendingResponseWidget(QFrame):
 
 
 class CitationPanel(QFrame):
-    """Right panel showing retrieved evidence citations."""
+    """Right panel: the sources behind the answer."""
+
+    opened = Signal(int)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -414,39 +409,81 @@ class CitationPanel(QFrame):
         layout.setContentsMargins(Spacing.MD, Spacing.MD, Spacing.MD, Spacing.MD)
         layout.setSpacing(Spacing.SM)
 
-        title = QLabel("Retrieved Evidence")
+        title = QLabel("Sources behind the answer")
         title.setFont(QFont(Typography.FONT_FAMILY, Typography.HEADING_SM[0], Typography.HEADING_SM[1]))
         layout.addWidget(title)
 
-        self.caption = QLabel(
-            "Artifacts sent to the model as context for the last question."
-        )
+        self.caption = QLabel()
+        self.caption.setTextFormat(Qt.TextFormat.PlainText)
         self.caption.setWordWrap(True)
         self.caption.setFont(QFont(Typography.FONT_FAMILY, Typography.BODY_SM[0]))
         self.caption.setStyleSheet(f"color: {Color.TEXT_SECONDARY.name()};")
         layout.addWidget(self.caption)
 
+        self.cards: list[SourceCard] = []
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        holder = QWidget()
+        self._card_layout = QVBoxLayout(holder)
+        self._card_layout.setContentsMargins(0, 0, 0, 0)
+        self._card_layout.addStretch(1)
+        scroll.setWidget(holder)
+        self._scroll = scroll
+        layout.addWidget(scroll, 1)
+
+        self.details_btn = QPushButton("Show passage details")
+        self.details_btn.setProperty("secondary", True)
+        self.details_btn.setCheckable(True)
+        layout.addWidget(self.details_btn)
+
         self.citation_list = QTextEdit()
         self.citation_list.setReadOnly(True)
         self.citation_list.setFont(QFont(Typography.FONT_FAMILY, Typography.BODY_SM[0]))
+        self.citation_list.hide()
+        self.details_btn.toggled.connect(self.citation_list.setVisible)
         layout.addWidget(self.citation_list, 1)
 
         self.set_citations([])
 
     def set_message(self, text: str):
-        """Show a neutral message instead of citations."""
+        """Show a neutral message instead of sources."""
+        self._set_cards([])
+        self.caption.setText(text)
         self.citation_list.setPlainText(text)
+
+    def highlight(self, number: int):
+        for card in self.cards:
+            card.set_selected(card.number == number)
+            if card.number == number:
+                self._scroll.ensureWidgetVisible(card)
+
+    def _set_cards(self, citations: list[dict]):
+        for card in self.cards:
+            card.setParent(None)
+            card.deleteLater()
+        self.cards = []
+        for citation in citations:
+            card = SourceCard(citation)
+            card.opened.connect(self.opened)
+            self._card_layout.insertWidget(len(self.cards), card)
+            self.cards.append(card)
+        self.details_btn.setEnabled(bool(citations))
+        if not citations:
+            self.details_btn.setChecked(False)
 
     def set_citations(self, citations: list[dict]):
         """Set citations from retrieval results."""
         self.citation_list.clear()
         if not citations:
-            self.citation_list.setPlainText(
-                "No artifacts retrieved yet.\n\n"
-                "Ask a question and the artifacts used as context will be "
-                "listed here."
+            self.set_message(
+                "No sources yet. Ask about the case and the passages sent to "
+                "the model are listed here."
             )
             return
+        self._set_cards(citations)
+        self.caption.setText("Passages sent to the model for this answer.")
 
         lines = []
         for i, cite in enumerate(citations, 1):
@@ -1252,6 +1289,8 @@ class AskWorker(QObject):
             "passage_end": char_start + len(content),
             "retrieval_source": source or "keyword/fallback",
         }
+        when = (getattr(artifact, "modified_time", None)
+                or getattr(artifact, "created_time", None))
         citation = {
             "db_id": getattr(artifact, "id", None),
             "artifact_id": getattr(artifact, "artifact_id", None),
@@ -1266,6 +1305,7 @@ class AskWorker(QObject):
             "provenance": ("synthesized artifact metadata" if synthetic_metadata else
                            "indexed passage" if chunk_index is not None and chunk is not None else "artifact text"),
             "synthetic_metadata": synthetic_metadata,
+            "time": when.isoformat() if when else None,
         }
         return {"context": context, "citation": citation}
 
@@ -1404,6 +1444,8 @@ class AIAnalysisPage(ResponsivePage):
     )
     ai_state_changed = Signal(object)  # AIChipState for the selected model
 
+    artifact_requested = Signal(int)
+
     def __init__(self, nav=None, parent: QWidget | None = None):
         self.nav = nav
         super().__init__(parent=parent)
@@ -1429,6 +1471,12 @@ class AIAnalysisPage(ResponsivePage):
         self._conversation_history: list[dict[str, str]] = []
         self._pending_widget: PendingResponseWidget | None = None
         self._messages: list[QWidget] = []
+        self._answer_view: ClaimAnswerView | None = None
+        self._answer_mode = "analysis"
+        self._sources_retrieved: int | None = None
+        self._claims_saved = False
+        self.ask_next_buttons: list[QPushButton] = []
+        self._ask_next_box: QWidget | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(Spacing.LG, Spacing.LG, Spacing.LG, Spacing.LG)
@@ -1461,13 +1509,6 @@ class AIAnalysisPage(ResponsivePage):
         chat_layout.setContentsMargins(0, 0, 0, 0)
         chat_layout.setSpacing(Spacing.SM)
 
-        # Title and chat actions share a row so the history gets the height.
-        action_row = QHBoxLayout()
-        chat_title = QLabel("AI Assistant")
-        chat_title.setFont(QFont(Typography.FONT_FAMILY, Typography.HEADING_MD[0], Typography.HEADING_MD[1]))
-        action_row.addWidget(chat_title)
-        chat_layout.addLayout(action_row)
-
         # Chat history
         self.chat_scroll = QScrollArea()
         self.chat_scroll.setWidgetResizable(True)
@@ -1483,6 +1524,28 @@ class AIAnalysisPage(ResponsivePage):
         self.chat_scroll.setWidget(self.chat_container)
         chat_layout.addWidget(self.chat_scroll, 1)
 
+        answer_row = QHBoxLayout()
+        self.save_finding_btn = QPushButton("Save checked claims as draft finding")
+        self.save_finding_btn.setProperty("primary", True)
+        self.save_finding_btn.setToolTip(
+            "Store only the claims you ticked, with only their sources, as a draft finding."
+        )
+        self.save_finding_btn.setEnabled(False)
+        self.save_finding_btn.clicked.connect(self._save_checked_claims)
+        answer_row.addWidget(self.save_finding_btn)
+        self.copy_btn = QPushButton("Copy answer")
+        self.copy_btn.setProperty("secondary", True)
+        self.copy_btn.clicked.connect(self._copy_answer)
+        answer_row.addWidget(self.copy_btn)
+        self.more_btn = QPushButton("More")
+        self.more_btn.setProperty("secondary", True)
+        more_menu = QMenu(self.more_btn)
+        more_menu.addAction("Save whole answer as draft finding", self._on_save_finding)
+        self.more_btn.setMenu(more_menu)
+        answer_row.addWidget(self.more_btn)
+        answer_row.addStretch(1)
+        chat_layout.addLayout(answer_row)
+
         # Keep case-wide options above the composer; the model belongs beside
         # the message it will be used to send.
         options_row = QHBoxLayout()
@@ -1496,7 +1559,7 @@ class AIAnalysisPage(ResponsivePage):
         )
         self.model_combo.addItem("Models not yet checked", None)
         self.model_combo.currentIndexChanged.connect(self._remember_model_selection)
-        self.graph_expansion_check = QCheckBox("Expand through entity graph")
+        self.graph_expansion_check = QCheckBox("Follow linked entities")
         self.graph_expansion_check.setToolTip(
             "Include up to 10 active artifacts linked by confirmed entity relationships."
         )
@@ -1561,7 +1624,6 @@ class AIAnalysisPage(ResponsivePage):
         composer_layout.addWidget(self.model_source_hint)
         chat_layout.addWidget(composer)
 
-        action_row.addStretch()
         self.clear_context_btn = QPushButton("Clear Context")
         self.clear_context_btn.setProperty("secondary", True)
         self.clear_context_btn.setToolTip(
@@ -1569,26 +1631,25 @@ class AIAnalysisPage(ResponsivePage):
             "This does not delete case data or evidence."
         )
         self.clear_context_btn.clicked.connect(self._on_clear_context)
-        action_row.addWidget(self.clear_context_btn)
-
-        self.save_finding_btn = QPushButton("Save as Draft Finding")
-        self.save_finding_btn.setProperty("secondary", True)
-        self.save_finding_btn.setToolTip(
-            "Store the last answer as a draft, AI-suggested finding with its "
-            "cited artifacts. It still needs investigator verification."
-        )
-        self.save_finding_btn.setEnabled(False)
-        self.save_finding_btn.clicked.connect(self._on_save_finding)
-        action_row.addWidget(self.save_finding_btn)
+        answer_row.addWidget(self.clear_context_btn)
 
         splitter.addWidget(chat_container)
 
         # Right: Citations
         self.citation_panel = CitationPanel()
+        self.citation_panel.opened.connect(self.artifact_requested)
         splitter.addWidget(self.citation_panel)
 
         configure_detail_splitter(splitter, preferred_detail_width=340)
-        layout.addWidget(splitter, 1)
+        # Stacked panes can be taller than a short window: scroll, never overlap.
+        self._chat_container_pane = chat_container
+        stack = QScrollArea()
+        stack.setWidgetResizable(True)
+        stack.setFrameShape(QFrame.Shape.NoFrame)
+        stack.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        stack.setWidget(splitter)
+        layout.addWidget(stack, 1)
 
         self._refresh_models()
         self._reset_conversation()
@@ -1596,10 +1657,13 @@ class AIAnalysisPage(ResponsivePage):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, "_chat_splitter"):
-            orientation = (Qt.Orientation.Vertical if event.size().width() < 1000
+            orientation = (Qt.Orientation.Vertical if event.size().width() < 1100
                            else Qt.Orientation.Horizontal)
             if self._chat_splitter.orientation() != orientation:
                 self._chat_splitter.setOrientation(orientation)
+                stacked = orientation == Qt.Orientation.Vertical
+                self._chat_container_pane.setMinimumHeight(420 if stacked else 0)
+                self.citation_panel.setMinimumHeight(220 if stacked else 0)
                 self.citation_panel.setMaximumWidth(
                     16777215 if orientation == Qt.Orientation.Vertical else DETAIL_PANE_MAX_WIDTH
                 )
@@ -1841,6 +1905,9 @@ class AIAnalysisPage(ResponsivePage):
         self._last_exchange = None
         self._last_exchange_saved = False
         self._conversation_history = []
+        self._answer_view = None
+        self._claims_saved = False
+        self._set_ask_next([])
         self.input_edit.set_history([])
         self.input_edit.clear()
         self._remove_pending()
@@ -1914,6 +1981,8 @@ class AIAnalysisPage(ResponsivePage):
             return
         self._remove_hint()
         casual_history: list[dict[str, str]] = []
+        question = ""
+        latest = None
         for message in messages:
             role = message["role"]
             content = message.get("content") or ""
@@ -1925,12 +1994,30 @@ class AIAnalysisPage(ResponsivePage):
             ):
                 continue
             if role == "user":
+                question = content
                 self._add_message(content, is_user=True)
+                if message.get("mode") == "conversation":
+                    latest = None
+                    self._retire_answer()
+            elif role == "assistant" and content.startswith("⚠️"):
+                self._add_message(content, is_user=False)
             elif role == "assistant":
+                self._answer_mode = message.get("mode") or "analysis"
+                self._sources_retrieved = None
                 self._add_ai_response(content, citations)
+                if self._answer_mode != "conversation":
+                    latest = {
+                        "case_id": self._case_id,
+                        "question": question,
+                        "answer": content,
+                        "citations": citations,
+                        "model": next((c.get("model") for c in citations), None),
+                    }
             if role in {"user", "assistant"}:
                 casual_history.append({"role": role, "content": content})
         self._conversation_history = casual_history[-20:]
+        self._last_exchange = latest
+        self._set_busy(False)
 
     def _on_clear_context(self):
         if not self._case_id:
@@ -2149,6 +2236,7 @@ class AIAnalysisPage(ResponsivePage):
 
         self.send_btn.setEnabled(not is_read_only)
         self.send_btn.setText("Stop" if busy else "Send")
+        self.copy_btn.setEnabled(self._answer_view is not None)
         self.input_edit.setEnabled(not busy and not is_read_only)
         self.model_combo.setEnabled(not busy and not is_read_only)
         self.mode_combo.setEnabled(not busy and not is_read_only)
@@ -2158,7 +2246,9 @@ class AIAnalysisPage(ResponsivePage):
             (not busy)
             and (not is_read_only)
             and self._last_exchange is not None
-            and not self._last_exchange_saved
+            and not self._claims_saved
+            and self._answer_view is not None
+            and bool(self._answer_view.ticked())
         )
 
     def _send_or_stop(self):
@@ -2275,10 +2365,11 @@ class AIAnalysisPage(ResponsivePage):
         mode = "conversation" if is_conversation else "analysis"
         self._add_message(question, is_user=True)
         self._save_chat_message("user", question, mode=mode)
+        self._set_ask_next([])
         if is_conversation:
             self._last_exchange = None
             self._last_exchange_saved = False
-            self.save_finding_btn.setEnabled(False)
+            self._retire_answer()
 
         self._pending_widget = PendingResponseWidget(conversation=is_conversation)
         self.chat_layout.addWidget(self._pending_widget)
@@ -2358,6 +2449,10 @@ class AIAnalysisPage(ResponsivePage):
             return
 
         answer = result.get("answer", "")
+        # Kept with each citation so a reloaded answer still names its model.
+        citations = [{**cite, "model": result.get("model")} for cite in citations]
+        self._answer_mode = result.get("mode") or "analysis"
+        self._sources_retrieved = result.get("sources_retrieved")
         self._add_ai_response(answer, citations)
         self._save_chat_message(
             "assistant", answer,
@@ -2385,7 +2480,7 @@ class AIAnalysisPage(ResponsivePage):
             "model": result.get("model"),
         }
         self._last_exchange_saved = False
-        self.save_finding_btn.setEnabled(True)
+        self._set_busy(False)
 
     def _remove_pending(self):
         widget = self._pending_widget
@@ -2406,17 +2501,87 @@ class AIAnalysisPage(ResponsivePage):
         self._scroll_to_bottom()
 
     def _add_ai_response(self, text: str, citations: list):
-        names = [
-            str(cite.get("name") or cite.get("artifact_id") or "")
-            for cite in citations
-        ]
-        msg_widget = ChatMessageWidget(
-            text, is_user=False, citations=[name for name in names if name]
+        if self._answer_mode == "conversation":
+            self._add_message(text, is_user=False)
+            note = QLabel("General chat: this did not use case files.")
+            note.setObjectName("Faint")
+            note.setWordWrap(True)
+            self.chat_layout.addWidget(note)
+            self._messages.append(note)
+            self._scroll_to_bottom()
+            return
+        self._retire_answer()
+        view = ClaimAnswerView(text, citations, retrieved=self._sources_retrieved)
+        view.ticks_changed.connect(self._on_ticks_changed)
+        view.source_clicked.connect(
+            lambda number, cites=citations: self._show_source(cites, number)
         )
-        self.chat_layout.addWidget(msg_widget)
-        self._messages.append(msg_widget)
+        self._answer_view = view
+        self._claims_saved = False
+        self._set_busy(self._active_request is not None)
+        self.chat_layout.addWidget(view)
+        self._messages.append(view)
         self.citation_panel.set_citations(citations)
+        self._set_ask_next(self._follow_ups(citations))
         self._scroll_to_bottom()
+
+    def _retire_answer(self):
+        """Only the latest case answer can be ticked and saved."""
+        if self._answer_view is not None:
+            self._answer_view.set_ticking_enabled(False)
+            self._answer_view = None
+        self._set_busy(self._active_request is not None)
+
+    def _show_source(self, citations: list, number: int):
+        self.citation_panel.set_citations(citations)
+        self.citation_panel.highlight(number)
+
+    def _on_ticks_changed(self):
+        self._claims_saved = False
+        self._set_busy(self._active_request is not None)
+
+    def _follow_ups(self, citations: list) -> list[str]:
+        ids = [c["db_id"] for c in citations if isinstance(c.get("db_id"), int)]
+        if not ids or not self._case_id:
+            return []
+        try:
+            from app.analysis.service import AnalysisService
+            from app.db.session import get_session_factory
+
+            with get_session_factory()() as session:
+                return ask_next(AnalysisService(session).top_identifiers(self._case_id, ids))
+        except Exception:
+            logger.warning("Could not build follow-up questions", exc_info=True)
+            return []
+
+    def _set_ask_next(self, questions: list[str]):
+        """Follow-up questions under the answer; clicking one only fills the box."""
+        box, self._ask_next_box = self._ask_next_box, None
+        if box is not None and box in self._messages:
+            self._messages.remove(box)
+            box.setParent(None)
+            box.deleteLater()
+        self.ask_next_buttons = []
+        if not questions:
+            return
+        self._ask_next_box = QWidget()
+        column = QVBoxLayout(self._ask_next_box)
+        column.setContentsMargins(Spacing.MD, 0, Spacing.MD, 0)
+        column.setSpacing(Spacing.XS)
+        for question in questions:
+            # "&" would otherwise become a keyboard mnemonic.
+            button = QPushButton(question.replace("&", "&&"))
+            button.setObjectName("AskNext")
+            button.setMinimumWidth(0)
+            button.clicked.connect(lambda _=False, q=question: self.input_edit.setText(q))
+            column.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
+            self.ask_next_buttons.append(button)
+        self.chat_layout.addWidget(self._ask_next_box)
+        self._messages.append(self._ask_next_box)
+
+    def _copy_answer(self):
+        if self._answer_view is not None:
+            QApplication.clipboard().setText(self._answer_view.answer)
 
     # ------------------------------------------------------------------
     # Findings
@@ -2457,10 +2622,32 @@ class AIAnalysisPage(ResponsivePage):
                 "This answer was already saved as a draft finding.",
             )
             return
-        if self._case_id == 0:
+        saved = self._save_draft(
+            self._last_exchange["answer"], self._last_exchange["citations"]
+        )
+        if saved:
+            self._last_exchange_saved = True
+            self._announce_saved(*saved)
+
+    def _save_checked_claims(self):
+        view = self._answer_view
+        if view is None or self._last_exchange is None or not view.ticked():
             return
-        if self._require_writer() is None:
-            return
+        claims = view.ticked()
+        numbers = {number for claim in claims for number in claim.sources}
+        saved = self._save_draft(
+            "\n".join(claim.text.strip() for claim in claims),
+            [c for c in self._last_exchange["citations"] if c.get("source_number") in numbers],
+        )
+        if saved:
+            self._claims_saved = True
+            self._set_busy(self._active_request is not None)
+            self._announce_saved(*saved)
+
+    def _save_draft(self, description: str, citations: list) -> tuple[str, int] | None:
+        """Write one draft finding; returns its reference and linked file count."""
+        if self._case_id == 0 or self._require_writer() is None:
+            return None
 
         try:
             from app.db.session import get_session_factory
@@ -2470,7 +2657,7 @@ class AIAnalysisPage(ResponsivePage):
             session = get_session_factory()()
         except Exception as exc:
             QMessageBox.critical(self, "Save failed", f"Cannot open the database: {exc}")
-            return
+            return None
 
         finding_ref = None
         try:
@@ -2480,7 +2667,7 @@ class AIAnalysisPage(ResponsivePage):
                     self, "Not signed in",
                     "A finding needs a signed-in investigator.",
                 )
-                return
+                return None
 
             question = self._last_exchange["question"]
             answer = self._last_exchange["answer"]
@@ -2489,7 +2676,7 @@ class AIAnalysisPage(ResponsivePage):
             finding = service.create_finding(
                 case_id=self._case_id,
                 title=title,
-                description=answer,
+                description=description,
                 conclusion=(
                     "AI-assisted draft. The investigator must verify this "
                     "answer against the cited evidence before relying on it."
@@ -2498,7 +2685,7 @@ class AIAnalysisPage(ResponsivePage):
                 origin=FindingOrigin.AI_SUGGESTED,
                 ai_question=question,
                 ai_answer=answer,
-                ai_citations=self._last_exchange["citations"],
+                ai_citations=citations,
                 ai_model=self._last_exchange.get("model"),
             )
             # Link only artifacts that still exist; citations are unique per
@@ -2506,7 +2693,7 @@ class AIAnalysisPage(ResponsivePage):
             from app.artifacts.models import Artifact
 
             linked: set[int] = set()
-            for cite in self._last_exchange["citations"]:
+            for cite in citations:
                 artifact_pk = cite.get("db_id")
                 if artifact_pk is None or artifact_pk in linked:
                     continue
@@ -2524,12 +2711,9 @@ class AIAnalysisPage(ResponsivePage):
             QMessageBox.critical(
                 self, "Save failed", f"Failed to create the draft finding: {exc}"
             )
-            return
+            return None
         finally:
             session.close()
-
-        self._last_exchange_saved = True
-        self._set_busy(False)
 
         # Keep the Findings page in step if it is already built.
         try:
@@ -2538,10 +2722,12 @@ class AIAnalysisPage(ResponsivePage):
                 findings_page.refresh()
         except Exception:
             pass
+        return finding_ref, len(linked)
 
+    def _announce_saved(self, finding_ref: str, linked: int):
         QMessageBox.information(
             self, "Draft finding saved",
             f"Saved {finding_ref} as a draft, AI-suggested finding with "
-            f"{len(self._last_exchange['citations'])} linked artifact(s).\n\n"
+            f"{linked} linked artifact(s).\n\n"
             "Open the Findings page to review and verify it.",
         )

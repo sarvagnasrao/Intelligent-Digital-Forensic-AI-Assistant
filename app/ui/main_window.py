@@ -367,6 +367,7 @@ class CaseShell(QWidget):
         self.evidence_page.examine_requested.connect(self._start_examination_for)
         self.artifacts_page.detail_pane.add_to_finding_requested.connect(self._add_to_finding)
         self.ai_page.ai_state_changed.connect(self.header.set_ai_state)
+        self.ai_page.artifact_requested.connect(self.open_artifact)
         self.evidence_page.evidence_changed.connect(self._update_seal)
         self.entities_page.back_requested.connect(
             lambda: self.show_page_by_key("overview")
@@ -429,6 +430,11 @@ class CaseShell(QWidget):
                 if dialog.added
                 else "Nothing added: already on that finding.",
             )
+
+    def open_artifact(self, db_id: int) -> None:
+        """Open Files with one file selected."""
+        self.show_page_by_key("artifacts")
+        self.artifacts_page.show_artifact(db_id)
 
     def search_case(self, query: str) -> None:
         """Open Files with a query and run it."""

@@ -9,7 +9,8 @@ from app.artifacts.models import EntityType
 
 CORPUS = [
     "A was sent [Source 1]. B followed [Source 2]. Nothing else is known.",
-    "- first point [Source 1]\n- second point\n  continued here\n\n1. numbered [Source 2]\n2) other\n",
+    "- first point [Source 1]\n- second point\n  continued here\n\n"
+    "1. numbered [Source 2]\n2) other\n",
     "# Heading\n\n| a | b |\n|---|---|\n| 1 | [Source 1] |\n\nDone [Source 3].",
     "Code:\n```\nrm -rf x. Yes [Source 1]\n```\nThen [Source 2].",
     "Seen [Source 1].\n\nWarning: The model stopped. This answer is incomplete.",

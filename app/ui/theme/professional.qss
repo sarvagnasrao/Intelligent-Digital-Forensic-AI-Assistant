@@ -1346,3 +1346,14 @@ QPushButton[chip="true"]:hover { border-color: @brass; color: @text-primary; }
 QToolButton#CopyMenu { border: 1px solid @border-default; border-radius: 8px; padding: 4px 22px 4px 10px; }
 QToolButton#CopyMenu::menu-indicator { subcontrol-origin: border; subcontrol-position: center right; right: 8px; }
 QToolButton#CopyMenu:hover { border-color: @brass; }
+
+/* Ask AI */
+QFrame#ClaimRow { background: transparent; border: 1px solid @border-default; border-radius: 10px; }
+QFrame#ClaimRow[checked="true"] { background: @seal-bg; border: 1px solid @seal-border; }
+QFrame#UnsourcedRow { background: transparent; border: 1px dashed @border-default; border-radius: 10px; }
+QPushButton#SourceBadge { min-width: 22px; max-width: 22px; min-height: 22px; max-height: 22px; padding: 0; border-radius: 11px; border: 1px solid @brass; background: @brass-tint; color: @brass; }
+QFrame#SourceCard { background: @bg-secondary; border: 1px solid @border-default; border-radius: 12px; }
+QFrame#SourceCard[selected="true"] { border: 1px solid @brass; }
+QLabel#SourceNumber { min-width: 22px; max-width: 22px; min-height: 22px; max-height: 22px; border-radius: 11px; border: 1px solid @brass; color: @brass; }
+QPushButton#AskNext { min-height: 24px; padding: 2px 12px; border-radius: 12px; border: 1px solid @border-default; background: transparent; color: @text-secondary; text-align: left; }
+QPushButton#AskNext:hover { border-color: @brass; color: @text-primary; }

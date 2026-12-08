@@ -1085,7 +1085,8 @@ class ArtifactsSearchPage(ResponsivePage):
             picker.setCalendarPopup(True)
             # Evidence timestamps can predate 2000 or be in the future when
             # a device clock was incorrect. Do not silently exclude them.
-            picker.setMinimumDate(QDate(1752, 9, 14))
+            # Year 100 is Qt's floor; a zero FILETIME is 1601.
+            picker.setMinimumDate(QDate(100, 1, 1))
             picker.setMaximumDate(QDate(9999, 12, 31))
         today = QDate.currentDate()
         self.date_from.setDateTime(QDateTime(today.addDays(-29), QTime(0, 0, 0)))
@@ -1268,6 +1269,8 @@ class ArtifactsSearchPage(ResponsivePage):
     def set_case_context(self, context: CaseContext):
         self._invalidate_search()
         self._set_identifier(None)
+        if getattr(self.case_context, "case_id", None) != getattr(context, "case_id", None):
+            self.query_edit.clear()  # one case's search is not another's
         self.case_context = context
         self._refresh_evidence_filter()
         if self.search_service:
@@ -1358,7 +1361,7 @@ class ArtifactsSearchPage(ResponsivePage):
             self.date_field.setCurrentIndex(self.date_field.findData(time_filter.field))
             if key == "custom":
                 for picker, value, open_end in (
-                    (self.date_from, time_filter.start, datetime(1752, 9, 14)),
+                    (self.date_from, time_filter.start, datetime(100, 1, 1)),
                     (self.date_to, time_filter.end, datetime(9999, 12, 31, 23, 59, 59)),
                 ):
                     wall = to_local(value) if value else open_end
@@ -1514,7 +1517,8 @@ class ArtifactsSearchPage(ResponsivePage):
 
     def show_identifier(self, identifier: IdentifierFilter) -> None:
         """List the files that hold one identifier."""
-        self._reset_filters()
+        # The count the investigator clicked was taken within the range.
+        self._reset_filters(keep_range=True)
         self._set_identifier(identifier)
         self._load_case_artifacts()
 
@@ -1538,7 +1542,7 @@ class ArtifactsSearchPage(ResponsivePage):
         self._reset_filters()
         self._load_case_artifacts()
 
-    def _reset_filters(self):
+    def _reset_filters(self, *, keep_range: bool = False):
         self._invalidate_search()
         self._rerun_pending = False
         self._set_identifier(None)
@@ -1546,9 +1550,8 @@ class ArtifactsSearchPage(ResponsivePage):
         self.type_filter.setCurrentIndex(0)
         self.content_filter.setCurrentIndex(0)
         self.evidence_filter.setCurrentIndex(0)
-        had_range = self.time_filter() is not None
-        self._show_time_filter(None)
-        if had_range:
+        if not keep_range and self.time_filter() is not None:
+            self._show_time_filter(None)
             self.time_filter_changed.emit(None)
         self.regex_check.setChecked(False)
         self._last_search_query = ""
@@ -1749,7 +1752,12 @@ class ArtifactsSearchPage(ResponsivePage):
 
     def _on_search_error(self, error: str):
         self.progress_bar.hide()
-        QMessageBox.critical(self, "Search Error", error)
+        # Said in place, so the previous search's list is not left looking current.
+        self._populate([], [])
+        self.detail_pane.set_artifact(None)
+        self._set_headline("Search did not run")
+        self._set_empty_results(error)
+        self.result_summary.setText("")
 
     def _on_index(self, rebuild=False):
         if not self.search_service or not self.case_context:

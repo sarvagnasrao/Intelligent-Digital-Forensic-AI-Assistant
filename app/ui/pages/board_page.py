@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from app.analysis.service import AnalysisService, LinkMap, MapFile, MapIdentifier
 from app.artifacts.filters import TimeFilter
 from app.audit.service import AuditService
+from app.cases.service import CaseService
 from app.ui.base import CaseContext, ElidedLabel, ResponsivePage, StateStackedWidget
 from app.ui.case_loader import CaseLoader
 from app.ui.link_map import LinkMapWidget
@@ -274,9 +275,17 @@ class BoardPage(ResponsivePage):
         self.refresh()
 
     def set_case_context(self, context: CaseContext) -> None:
-        if getattr(self.case_context, "case_id", None) != getattr(context, "case_id", None):
-            self._time_filter = None
+        changed = getattr(self.case_context, "case_id", None) != getattr(context, "case_id", None)
         self.case_context = context
+        if changed:
+            self._time_filter = None
+            # Nothing of the last case stays on the card while this one is read.
+            self._stats = {}
+            self.set_step({"part": "", "key": "evidence", "title": "Reading the case",
+                           "detail": ""})
+            self.step_button.hide()
+            self.set_stages({})
+            self.set_history({})
         self.refresh()
 
     def set_time_filter(self, time_filter: TimeFilter | None) -> None:
@@ -297,24 +306,32 @@ class BoardPage(ResponsivePage):
         case_id = getattr(self.case_context, "case_id", 0)
         if self.case_service is None or not case_id:
             return
-        try:
-            session = self.case_service.session
-            session.expire_all()
-            overview = self.case_service.get_case_overview(case_id)
-        except Exception as exc:  # noqa: BLE001 - said on the card
-            logger.warning("Could not read the case overview", exc_info=True)
-            self.set_step({"part": "", "key": "evidence", "title": "Next step unavailable",
-                           "detail": str(exc)})
-            self.step_button.hide()
-            self.set_stages({})
-            self._stats = {}
-        else:
-            self._stats = overview["stats"]
-            self.set_step(overview["next_action"])
-            self.set_stages(overview["workflow"])
-            self.set_history(overview["stats"])
+        self.case_service.session.expire_all()
         self._load_record(case_id)
         self.load_map()
+        # Counting every file's text takes long enough to freeze a large case.
+        self.loader.load(
+            "overview",
+            lambda session: CaseService(session).get_case_overview(case_id),
+            self._on_overview,
+            self._on_overview_error,
+        )
+
+    def _on_overview(self, overview: dict) -> None:
+        self._stats = overview["stats"]
+        self.set_step(overview["next_action"])
+        self.set_stages(overview["workflow"])
+        self.set_history(overview["stats"])
+        # An empty map that arrived first chose its words without these counts.
+        if self._map is None and self.map_stack.currentIndex() == StateStackedWidget.STATE_CONTENT:
+            self._on_map(None)
+
+    def _on_overview_error(self, message: str) -> None:
+        self.set_step({"part": "", "key": "evidence", "title": "Next step unavailable",
+                       "detail": message})
+        self.step_button.hide()
+        self.set_stages({})
+        self._stats = {}
 
     def set_step(self, step: dict) -> None:
         self._step_key = step.get("key", "evidence")

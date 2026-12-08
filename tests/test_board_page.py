@@ -465,3 +465,35 @@ def test_the_board_follows_the_date_field_the_spine_picks(qt_app, case):
     assert "14 Mar 2026" in texts(shell.overview_page.inspector)
     nav.shutdown()
     window.deleteLater()
+
+
+def test_switching_pages_never_reads_the_overview_on_the_window_thread(
+    qt_app, case, monkeypatch
+):
+    """The overview scans every file's text, which froze each rail click."""
+    import threading
+
+    linked_case(case)
+    real = CaseService.get_case_overview
+    threads = []
+
+    def recording(self, case_id):
+        threads.append(threading.current_thread())
+        return real(self, case_id)
+
+    monkeypatch.setattr(CaseService, "get_case_overview", recording)
+    window = QMainWindow()
+    nav = NavigationController(window)
+    nav._current_user = case.user
+    shell = nav.case_shell
+    shell.set_case_context(
+        CaseContext(case.case.id, case.case.case_id, case.case.title, "open", "medium", "T"))
+    shell.show_page_by_key("evidence")
+    shell.show_page_by_key("overview")
+    wait_for(qt_app, lambda: not shell.loader.busy())
+
+    assert threads
+    assert threading.main_thread() not in threads
+    assert shell.overview_page.step_title.text()
+    nav.shutdown()
+    window.deleteLater()

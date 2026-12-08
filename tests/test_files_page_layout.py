@@ -8,7 +8,7 @@ import pytest
 from PySide6.QtCore import Qt
 from sqlalchemy import text
 
-from app.artifacts.filters import IdentifierFilter
+from app.artifacts.filters import IdentifierFilter, TimeFilter
 from app.artifacts.models import EntityType
 from app.artifacts.service import SearchService
 from app.db.session import _FTS_TABLE_SQL, _FTS_TRIGGER_SQL
@@ -260,7 +260,8 @@ def test_hostile_names_are_shown_literally(qt_app, factory):
     assert "<img" not in model.item(0, 2).toolTip()
 
 
-@pytest.mark.parametrize("query", ["a.b@c.com", "C:\\x\\y", '"unclosed'])
+@pytest.mark.parametrize(
+    "query", ["a.b@c.com", "C:\\x\\y", '"unclosed', "report (final", "a AND", "NEAR(", "*"])
 def test_awkward_queries_end_in_results_or_a_plain_message(qt_app, page, monkeypatch, query):
     messages = []
     monkeypatch.setattr(
@@ -269,13 +270,53 @@ def test_awkward_queries_end_in_results_or_a_plain_message(qt_app, page, monkeyp
     page.run_query(query)
     finish_search(qt_app, page)
     assert page.query_edit.text() == query
-    if messages:
-        assert "Traceback" not in messages[0]
-    else:
-        assert page.headline_label.text().startswith("0 ")
+    assert messages == []  # no dialog: the page says it in place
+    shown = page.headline_label.text() + page.empty_results.text()
+    for driver_text in ("Traceback", "fts5", "syntax error", "unterminated", "Details"):
+        assert driver_text not in shown
+    # Results for this query or a plain refusal, never the previous list left up.
+    assert page.empty_results.text()
+    assert not page.table_view.isVisibleTo(page)
 
 
 def test_run_query_waits_for_a_search_already_running(qt_app, page):
     page.run_query("wallet")
     page.run_query("x@y.com")
     wait_for(qt_app, lambda: not page._search_active and names(page) == ["a.txt", "b.txt"])
+
+
+def test_a_1601_range_from_the_spine_lists_its_file(qt_app, page, factory):
+    """A zero FILETIME is 1601, and the spine can select it, so Files must too."""
+    disk = factory.evidence("old.dd")
+    factory.artifact(disk, "zero.txt", "x", created=datetime(1601, 1, 1, tzinfo=UTC))
+    factory.session.commit()
+    chosen = TimeFilter(
+        "created", datetime(1601, 1, 1, tzinfo=UTC), datetime(1636, 6, 7, tzinfo=UTC))
+
+    page.set_time_filter(chosen)
+    wait_for(qt_app, lambda: names(page) == ["zero.txt"])
+    assert page.time_filter() == chosen
+
+
+def test_showing_an_identifier_keeps_the_range_it_was_counted_in(qt_app, page):
+    chosen = TimeFilter("created", WHEN, WHEN)
+    page.set_time_filter(chosen)
+    announced = []
+    page.time_filter_changed.connect(announced.append)
+
+    page.show_identifier(EMAIL)
+
+    wait_for(qt_app, lambda: names(page) == ["a.txt"])  # b.txt has no date
+    assert page.time_filter() == chosen
+    assert announced == []
+
+
+def test_another_case_starts_with_an_empty_search_box(qt_app, page, factory):
+    page.run_query("wallet")
+    finish_search(qt_app, page)
+    same = CaseContext(factory.case.id, "CASE-1", "Case", "open", "normal", "T")
+    page.set_case_context(same)
+    assert page.query_edit.text() == "wallet"
+
+    page.set_case_context(CaseContext(factory.case.id + 1, "CASE-2", "B", "open", "normal", "T"))
+    assert page.query_edit.text() == ""

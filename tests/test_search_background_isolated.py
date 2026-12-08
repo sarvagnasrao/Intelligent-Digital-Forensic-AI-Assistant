@@ -80,7 +80,9 @@ def test_error_stops_thread_and_allows_retry(qt_app, monkeypatch):
         assert service.started.wait(2)
         service.release.set()
         wait_for(qt_app, lambda: not page._search_active)
-        assert errors == ["search failed"]
+        assert errors == []  # said in the page, not in a dialog
+        assert page.headline_label.text() == "Search did not run"
+        assert page.empty_results.text() == "search failed"
         assert page.search_btn.isEnabled()
         page._on_search()
         wait_for(qt_app, lambda: not page._search_active)
@@ -107,6 +109,7 @@ def test_stale_error_is_not_shown_after_switch(qt_app, monkeypatch):
         service.release.set()
         wait_for(qt_app, lambda: not page._search_active)
         assert errors == []
+        assert page.headline_label.text() != "Search did not run"
         assert page.search_btn.isEnabled()
     finally:
         service.release.set()

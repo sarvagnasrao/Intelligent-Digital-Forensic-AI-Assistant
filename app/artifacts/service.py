@@ -611,10 +611,10 @@ class SearchService:
         try:
             rows = self.session.execute(text(sql), params).mappings().all()
         except OperationalError as exc:
+            logging.getLogger(__name__).info("Search syntax rejected: %s", exc.orig)
             raise SearchError(
                 "The search syntax could not be understood. Check quotes and "
-                "parentheses, or quote the phrase.\n"
-                f"Details: {exc.orig}"
+                "parentheses, or quote the phrase."
             ) from exc
 
         self.last_capped = len(rows) >= params["limit"]

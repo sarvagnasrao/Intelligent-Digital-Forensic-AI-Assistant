@@ -565,18 +565,19 @@ class CaseShell(QWidget):
 
     def _update_next_step(self) -> None:
         """Dot the rail button for the next thing this case needs."""
-        service = getattr(self, "_case_overview_service", None)
         case_id = getattr(self._case_context, "case_id", 0)
-        key = None
-        if service is not None and case_id:
-            try:
-                service.session.expire_all()
-                key = service.get_case_overview(case_id)["next_action"]["key"]
-            except Exception:  # a hint must never stop navigation
-                logging.getLogger(__name__).warning(
-                    "Could not read the next step", exc_info=True
-                )
-        self.rail.set_next_step(key)
+        if getattr(self, "_case_overview_service", None) is None or not case_id:
+            self.rail.set_next_step(None)
+            return
+        from app.cases.service import CaseService
+
+        # Off the window thread; a failed read only costs the dot.
+        self.loader.load(
+            "next_step",
+            lambda session: CaseService(session).get_case_overview(case_id)["next_action"]["key"],
+            self.rail.set_next_step,
+            lambda _message: self.rail.set_next_step(None),
+        )
 
     def retranslate(self) -> None:
         """Re-apply the active language to the case shell."""
@@ -661,6 +662,7 @@ class CaseShell(QWidget):
             self.ai_page.set_time_range(False)
             self.spine.set_filter(None)
             self.spine.set_loading()
+            self.rail.set_next_step(None)
         # Case-scoped services own long-lived sessions. Inject them before the
         # pages load, otherwise the Evidence page cannot persist registrations
         # and the Examination page renders empty selectors and tables.

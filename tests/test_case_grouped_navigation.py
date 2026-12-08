@@ -1,6 +1,8 @@
 """The case rail reaches every case page and the shell's account actions."""
 from __future__ import annotations
 
+import time
+
 import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QMainWindow
@@ -72,8 +74,13 @@ def test_next_step_marks_one_button(nav):
     assert not any(rail.button(k).accessibleDescription() for k, _ in RAIL_ITEMS)
 
 
-def test_opening_a_case_marks_its_next_step(nav):
+def test_opening_a_case_marks_its_next_step(qt_app, nav):
     nav.case_shell.set_case_context(CaseContext(1, "CASE-1", "Case", "open", "medium", "T"))
+    end = time.monotonic() + 10
+    while nav.case_shell.loader.busy() and time.monotonic() < end:
+        qt_app.processEvents()
+        time.sleep(0.01)
+    qt_app.processEvents()
     assert "next step" in nav.case_shell.rail.button("evidence").accessibleDescription()
 
 

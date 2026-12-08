@@ -257,7 +257,8 @@ class UserDialog(QDialog):
             "username": self.username_edit.text().strip(),
             "full_name": self.full_name_edit.text().strip(),
             "email": self.email_edit.text().strip(),
-            "role": self.role_combo.currentData(),
+            # Qt hands a str-based enum back as plain text.
+            "role": UserRole(self.role_combo.currentData()),
             "password": (
                 self.password_edit.text() if self.password_edit is not None else None
             ),

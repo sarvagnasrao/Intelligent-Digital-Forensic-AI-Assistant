@@ -19,6 +19,7 @@ from PySide6.QtGui import QStandardItemModel, QStandardItem, QFont, QTextCursor
 from app.ui.base import ResponsivePage
 from app.ui.theme.tokens import Color, Spacing, Typography
 from app.config import get_config
+from app.db.backup import backup_database, restore_database
 
 if TYPE_CHECKING:
     from app.db.session import session_scope
@@ -717,11 +718,7 @@ class DatabaseManagementDialog(QDialog):
             QMessageBox.warning(self, "No Path", "Please select a backup file path.")
             return
         try:
-            from app.config import get_config
-            import shutil
-            config = get_config()
-            db_path = config.database.url.replace("sqlite:///", "")
-            shutil.copy2(db_path, path)
+            backup_database(path)
             QMessageBox.information(self, "Success", f"Database backed up to {path}")
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Backup failed: {e}")
@@ -734,12 +731,12 @@ class DatabaseManagementDialog(QDialog):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if reply == QMessageBox.StandardButton.Yes:
                 try:
-                    from app.config import get_config
-                    import shutil
-                    config = get_config()
-                    db_path = config.database.url.replace("sqlite:///", "")
-                    shutil.copy2(path, db_path)
-                    QMessageBox.information(self, "Success", "Database restored. Please restart the application.")
+                    safety = restore_database(path)
+                    QMessageBox.information(
+                        self, "Success",
+                        "Database restored. Please restart the application.\n\n"
+                        f"The database as it was before is kept at:\n{safety}",
+                    )
                 except Exception as e:
                     QMessageBox.critical(self, "Error", f"Restore failed: {e}")
 

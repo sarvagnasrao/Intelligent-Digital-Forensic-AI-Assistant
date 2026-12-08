@@ -54,6 +54,7 @@ from app.config import (
     reset_config,
     save_config,
 )
+from app.db.backup import backup_database
 from app.firstrun import apply_data_dir
 from app.i18n import DEFAULT_LANGUAGE, LanguageManager, available_languages, tr
 from app.ui import qt_threads
@@ -2133,9 +2134,7 @@ class SettingsPage(ResponsivePage):
         )
         if path:
             try:
-                import shutil
-
-                shutil.copy2(database_path(get_config()), path)
+                backup_database(path)
                 QMessageBox.information(self, "Backup Complete", f"Database backed up to {path}")
             except Exception as e:
                 QMessageBox.critical(

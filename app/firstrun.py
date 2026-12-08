@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import secrets
 import shutil
-import sqlite3
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
@@ -27,6 +26,7 @@ from app.config import (
     save_config,
     set_data_dir,
 )
+from app.db.backup import copy_sqlite_database
 
 # How a new data folder relates to the existing one.
 MODE_MOVE = "move"
@@ -78,25 +78,6 @@ def describe_layout(config: Config) -> list[tuple[str, str]]:
         ("Evidence store", paths["evidence"]),
         ("Vector store", paths["vectors"]),
     ]
-
-
-def _copy_sqlite_database(source: Path, destination: Path) -> None:
-    """Copy a live SQLite database through its backup API.
-
-    Copying the file directly can capture a database mid-write, or miss rows
-    still sitting in the write-ahead log. ``Connection.backup`` produces a
-    consistent snapshot and works while the app has the database open.
-    """
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    source_conn = sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True)
-    try:
-        target_conn = sqlite3.connect(str(destination))
-        try:
-            source_conn.backup(target_conn)
-        finally:
-            target_conn.close()
-    finally:
-        source_conn.close()
 
 
 def _count_files(root: Path) -> int:
@@ -175,7 +156,7 @@ def apply_data_dir(
         if source_db.exists() and source_db.resolve() != new_db.resolve():
             if progress:
                 progress(0, "Copying database")
-            _copy_sqlite_database(source_db, new_db)
+            copy_sqlite_database(source_db, new_db)
 
         new_cases = target / "cases"
         if source_cases.exists() and source_cases.resolve() != new_cases.resolve():

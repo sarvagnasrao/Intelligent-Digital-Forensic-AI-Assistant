@@ -311,18 +311,18 @@ class FindingService:
         if relevance not in ("supports", "contradicts", "contextual"):
             raise ValueError(f"Unknown relevance: {relevance}")
         wanted = list(dict.fromkeys(artifact_ids))
-        found = {
-            artifact.id: artifact
+        found: dict[int, Artifact] = {}
+        for start in range(0, len(wanted), 500):  # SQLite limits values per query
             for artifact in self.session.scalars(
                 select(Artifact)
                 .join(Evidence, Artifact.evidence_id == Evidence.id)
                 .where(
-                    Artifact.id.in_(wanted),
+                    Artifact.id.in_(wanted[start:start + 500]),
                     Artifact.case_id == finding.case_id,
                     Evidence.removed_at.is_(None),
                 )
-            )
-        }
+            ):
+                found[artifact.id] = artifact
         if len(found) != len(wanted):
             raise ValueError(
                 "Artifact must belong to active evidence in the same case as the finding."

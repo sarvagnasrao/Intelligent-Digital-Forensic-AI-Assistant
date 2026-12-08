@@ -104,3 +104,15 @@ def test_top_identifiers_ranks_by_files_among_those_given(case_factory):
     assert service.top_identifiers(case.case.id, ids) == ["b@x.com", "a.example"]
     assert service.top_identifiers(case.case.id, ids, limit=1) == ["b@x.com"]
     assert service.top_identifiers(case.case.id, []) == []
+
+
+def test_a_value_in_nearly_every_file_is_not_suggested(case_factory):
+    case = case_factory()
+    disk = case.evidence("disk.dd")
+    files = [case.artifact(disk, f"{n}.txt") for n in range(12)]
+    for artifact in files:
+        case.entity(artifact, EntityType.EMAIL, "everywhere@x.com")
+    case.entity(files[0], EntityType.EMAIL, "rare@x.com")
+
+    service = AnalysisService(case.session)
+    assert service.top_identifiers(case.case.id, [files[0].id, files[1].id]) == ["rare@x.com"]

@@ -753,29 +753,56 @@ class AnalysisService:
             & (func.coalesce(func.json_extract(details, "$.unsupported_after_rebuild"), 0) != 1)
         )
 
-    def top_identifiers(
-        self, case_id: int, artifact_ids: list[int], limit: int = 3
-    ) -> list[str]:
-        """Identifiers found in the most of these files; paths and times excluded."""
+    def _linkable(self, case_id: int, *columns):
+        """Identifiers that can connect files, in files the case still holds."""
         from app.evidence.models import Evidence
 
-        files = func.count(func.distinct(Entity.artifact_id))
-        value = func.min(Entity.value)
-        return list(self.session.scalars(
-            select(value)
+        return (
+            select(*columns)
+            .select_from(Entity)
             .join(Artifact, Entity.artifact_id == Artifact.id)
             .join(Evidence, Artifact.evidence_id == Evidence.id)
             .where(
                 Entity.case_id == case_id,
-                Entity.artifact_id.in_(artifact_ids),
-                Entity.entity_type.not_in((EntityType.FILE_PATH, EntityType.TIMESTAMP)),
-                Entity.normalized_value.is_not(None),
                 Evidence.removed_at.is_(None),
+                Entity.entity_type.not_in(PAIRING_EXCLUDED_TYPES),
+                Entity.normalized_value.is_not(None),
+                Entity.normalized_value.not_in(("", *GENERIC_VALUES)),
             )
-            .group_by(Entity.entity_type, Entity.normalized_value)
+        )
+
+    def _hubs(self, case_id: int) -> set[tuple]:
+        """(type, value) pairs in too many of the case's files to mean anything."""
+        files = func.count(func.distinct(Entity.artifact_id))
+        key = (Entity.entity_type, Entity.normalized_value)
+        config = self.config.analysis
+        limit = hub_limit(
+            self.session.scalar(self._linkable(case_id, files)) or 0,
+            RelationshipSettings(
+                hub_fraction=config.hub_fraction, hub_min_artifacts=config.hub_min_artifacts
+            ),
+        )
+        return {
+            tuple(row) for row in self.session.execute(
+                self._linkable(case_id, *key).group_by(*key).having(files > limit)
+            )
+        }
+
+    def top_identifiers(
+        self, case_id: int, artifact_ids: list[int], limit: int = 3
+    ) -> list[str]:
+        """Identifiers found in the most of these files; case-wide hubs excluded."""
+        files = func.count(func.distinct(Entity.artifact_id))
+        value = func.min(Entity.value)
+        key = (Entity.entity_type, Entity.normalized_value)
+        rows = self.session.execute(
+            self._linkable(case_id, *key, value)
+            .where(Entity.artifact_id.in_(artifact_ids))
+            .group_by(*key)
             .order_by(files.desc(), value)
-            .limit(limit)
-        ))
+        )
+        hubs = self._hubs(case_id)
+        return [shown for kind, norm, shown in rows if (kind, norm) not in hubs][:limit]
 
     # ------------------------------------------------------------------
     # Link map
@@ -790,45 +817,17 @@ class AnalysisService:
         narrow range cannot promote one.
         """
         from app.artifacts.service import SearchService
-        from app.evidence.models import Evidence
 
         if time_filter is not None:
             field = time_filter.field
         time = getattr(Artifact, f"{TimeFilter(field).field}_time")
 
-        def entities(*columns):
-            """Linkable identifiers in files the case still holds."""
-            return (
-                select(*columns)
-                .select_from(Entity)
-                .join(Artifact, Entity.artifact_id == Artifact.id)
-                .join(Evidence, Artifact.evidence_id == Evidence.id)
-                .where(
-                    Entity.case_id == case_id,
-                    Evidence.removed_at.is_(None),
-                    Entity.entity_type.not_in(PAIRING_EXCLUDED_TYPES),
-                    Entity.normalized_value.is_not(None),
-                    Entity.normalized_value.not_in(("", *GENERIC_VALUES)),
-                )
-            )
-
         files = func.count(func.distinct(Entity.artifact_id))
         key = (Entity.entity_type, Entity.normalized_value)
-        config = self.config.analysis
-        limit = hub_limit(
-            self.session.scalar(entities(files)) or 0,
-            RelationshipSettings(
-                hub_fraction=config.hub_fraction, hub_min_artifacts=config.hub_min_artifacts
-            ),
-        )
-        hubs = {
-            tuple(row) for row in self.session.execute(
-                entities(*key).group_by(*key).having(files > limit)
-            )
-        }
+        hubs = self._hubs(case_id)
         grouped = SearchService._in_time(
-            entities(
-                *key, func.min(Entity.value), files, func.min(time), func.max(time)
+            self._linkable(
+                case_id, *key, func.min(Entity.value), files, func.min(time), func.max(time)
             ).group_by(*key),
             time_filter,
         )

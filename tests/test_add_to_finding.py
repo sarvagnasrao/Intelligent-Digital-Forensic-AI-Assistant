@@ -226,3 +226,15 @@ def test_an_ampersand_in_the_account_name_is_shown(qt_app):
     rail = CaseRail()
     rail.set_user("R & D")
     assert rail.name_action.text() == "R && D"
+
+
+def test_more_files_than_one_query_can_name_are_all_added(case):
+    import sqlite3
+
+    many = [case.artifact(case.disk, f"f{n}.txt", "x").id for n in range(700)]
+    raw = case.session.connection().connection.driver_connection
+    old = raw.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 600)
+    try:
+        assert case.service.add_sources(case.draft.id, many, "supports", case.user) == 700
+    finally:
+        raw.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, old)

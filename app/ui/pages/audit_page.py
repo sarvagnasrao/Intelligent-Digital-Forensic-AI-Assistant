@@ -34,10 +34,12 @@ from PySide6.QtWidgets import (
 )
 
 from app.audit.models import AuditEvent
+from app.audit.service import audit_row, custody_row, record_export
 from app.evidence.models import CustodyEvent, Evidence
 from app.ui.base import CaseContext, ResponsivePage, file_tag, fit_columns
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
+from app.util.export import csv_safe
 from app.util.time import format_local_date, format_with_zone
 
 
@@ -654,47 +656,9 @@ class AuditPage(ResponsivePage):
             return
         is_custody = self.tabs.currentIndex() == 1
         export_type = "custody" if is_custody else "audit"
-        if is_custody:
-            rows = []
-            for event in self.custody_table.model().events:
-                evidence = event.evidence
-                try:
-                    metadata = json.loads(event.metadata_json) if event.metadata_json else None
-                except (TypeError, json.JSONDecodeError):
-                    metadata = event.metadata_json
-                rows.append({
-                    "timestamp": event.performed_at.isoformat() if event.performed_at else None,
-                    "event_type": event.event_type,
-                    "evidence_id": evidence.evidence_id if evidence else None,
-                    "evidence_name": evidence.name if evidence else None,
-                    "performed_by": event.performed_by.username if event.performed_by else "Unknown",
-                    "description": event.description,
-                    "source_location": event.source_location,
-                    "destination_location": event.destination_location,
-                    "tool_used": event.tool_used,
-                    "metadata": metadata,
-                })
-        else:
-            rows = []
-            for event in self.audit_table.model().events:
-                try:
-                    details = json.loads(event.details_json) if event.details_json else None
-                except (TypeError, json.JSONDecodeError):
-                    details = event.details_json
-                rows.append({
-                    "event_id": event.event_id,
-                    "timestamp": event.timestamp.isoformat() if event.timestamp else None,
-                    "event_type": event.event_type,
-                    "action": event.action,
-                    "result": event.result,
-                    "user": event.user.username if event.user else "System",
-                    "target_type": event.target_type,
-                    "target_id": event.target_id,
-                    "details": details,
-                    "error": event.error_message,
-                    "ip_address": event.ip_address,
-                    "request_id": event.request_id,
-                })
+        table = self.custody_table if is_custody else self.audit_table
+        to_row = custody_row if is_custody else audit_row
+        rows = [to_row(event) for event in table.model().events]
         if not rows:
             QMessageBox.information(self, "Nothing to export", "No records are displayed in this tab. Adjust the filters or refresh to check for records.")
             return
@@ -715,10 +679,10 @@ class AuditPage(ResponsivePage):
                 with destination.open("w", encoding="utf-8-sig", newline="") as stream:
                     writer = csv.DictWriter(stream, fieldnames=list(rows[0].keys()))
                     writer.writeheader()
-                    writer.writerows({
+                    writer.writerows(csv_safe({
                         key: json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else value
                         for key, value in row.items()
-                    } for row in rows)
+                    }) for row in rows)
             else:
                 if destination.suffix.lower() != ".json":
                     destination = destination.with_suffix(".json")
@@ -726,4 +690,13 @@ class AuditPage(ResponsivePage):
         except (OSError, csv.Error, TypeError, ValueError) as exc:
             QMessageBox.critical(self, "Export failed", f"Could not export records:\n{exc}")
             return
-        QMessageBox.information(self, "Export complete", f"Exported {len(rows)} records to:\n{destination}")
+        message = f"Exported {len(rows)} records to:\n{destination}"
+        if self.audit_service is not None:
+            user = self.nav.get_current_user() if self.nav is not None else None
+            action = "export_chain_of_custody" if is_custody else "export_audit_trail"
+            if not record_export(
+                self.audit_service.session, user, self.case_context.case_id,
+                action, destination, len(rows),
+            ):
+                message += "\n\nThis export could not be recorded in the case history."
+        QMessageBox.information(self, "Export complete", message)

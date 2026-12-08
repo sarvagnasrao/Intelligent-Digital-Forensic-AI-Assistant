@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -12,9 +13,71 @@ from sqlalchemy.orm import Session, selectinload
 from app.audit.models import AuditEvent
 from app.auth.models import User
 from app.evidence.models import CustodyEvent, Evidence
+from app.util.export import iso_utc
 
 if TYPE_CHECKING:
     from app.auth.models import Case
+
+
+def _decoded(raw: str | None) -> Any:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return raw
+
+
+def audit_row(event: AuditEvent) -> dict[str, Any]:
+    """One audit event as written to an export."""
+    return {
+        "event_id": event.event_id,
+        "timestamp": iso_utc(event.timestamp),
+        "event_type": event.event_type,
+        "action": event.action,
+        "result": event.result,
+        "user": event.user.username if event.user else "System",
+        "target_type": event.target_type,
+        "target_id": event.target_id,
+        "details": _decoded(event.details_json),
+        "error": event.error_message,
+        "ip_address": event.ip_address,
+        "request_id": event.request_id,
+    }
+
+
+def custody_row(event: CustodyEvent) -> dict[str, Any]:
+    """One chain-of-custody entry as written to an export."""
+    evidence = event.evidence
+    return {
+        "timestamp": iso_utc(event.performed_at),
+        "event_type": event.event_type,
+        "evidence_id": evidence.evidence_id if evidence else None,
+        "evidence_name": evidence.name if evidence else None,
+        "performed_by": event.performed_by.username if event.performed_by else "Unknown",
+        "description": event.description,
+        "source_location": event.source_location,
+        "destination_location": event.destination_location,
+        "tool_used": event.tool_used,
+        "metadata": _decoded(event.metadata_json),
+    }
+
+
+def record_export(
+    session: Session, user: User | None, case_id: int, action: str, path: object, records: int
+) -> bool:
+    """Put a finished export in the case history. False if it could not be saved."""
+    try:
+        AuditService(session).log_event(
+            event_type="export", action=action, result="success", user=user,
+            case_id=case_id, details={"destination": str(path), "records": records},
+        )
+        session.commit()
+    except Exception:
+        session.rollback()
+        logging.getLogger(__name__).exception("Could not record %s", action)
+        return False
+    return True
 
 
 class AuditService:
@@ -306,45 +369,3 @@ class AuditService:
     def get_global_audit_events(self, limit: int = 500) -> list[AuditEvent]:
         stmt = select(AuditEvent).order_by(AuditEvent.timestamp.desc()).limit(limit)
         return list(self.session.execute(stmt).scalars().all())
-
-    def export_case_audit(self, case_id: int) -> list[dict]:
-        events = self.get_case_audit_events(case_id, limit=10000)
-        return [
-            {
-                "event_id": e.event_id,
-                "timestamp": e.timestamp.isoformat() if e.timestamp else None,
-                "event_type": e.event_type,
-                "action": e.action,
-                "result": e.result,
-                "user": e.user.username if e.user else "System",
-                "target_type": e.target_type,
-                "target_id": e.target_id,
-                "details": json.loads(e.details_json) if e.details_json else None,
-                "error": e.error_message,
-            }
-            for e in events
-        ]
-
-    def export_case_custody(self, case_id: int) -> list[dict[str, Any]]:
-        """Return serializable chain-of-custody entries for export."""
-        events = self.get_case_custody_events(case_id, limit=10000)
-        exported: list[dict[str, Any]] = []
-        for event in events:
-            try:
-                metadata = json.loads(event.metadata_json) if event.metadata_json else None
-            except (TypeError, json.JSONDecodeError):
-                metadata = event.metadata_json
-            evidence = event.evidence
-            exported.append({
-                "timestamp": event.performed_at.isoformat() if event.performed_at else None,
-                "event_type": event.event_type,
-                "evidence_id": evidence.evidence_id if evidence else None,
-                "evidence_name": evidence.name if evidence else None,
-                "performed_by": event.performed_by.username if event.performed_by else "Unknown",
-                "description": event.description,
-                "source_location": event.source_location,
-                "destination_location": event.destination_location,
-                "tool_used": event.tool_used,
-                "metadata": metadata,
-            })
-        return exported

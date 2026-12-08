@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.audit.service import record_export
 from app.config import free_space_bytes, get_config
 from app.evidence.models import (
     Evidence,
@@ -64,6 +65,7 @@ from app.ui import qt_threads
 from app.ui.base import CaseContext, ResponsivePage, file_tag
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
+from app.util.export import csv_safe
 from app.util.time import format_local_date
 
 FILE_STATE_LABELS = {
@@ -2284,13 +2286,17 @@ class EvidencePage(ResponsivePage):
                 with target.open("w", newline="", encoding="utf-8") as handle:
                     writer = csv.DictWriter(handle, fieldnames=list(flat_rows[0]))
                     writer.writeheader()
-                    writer.writerows(flat_rows)
+                    writer.writerows(map(csv_safe, flat_rows))
         except Exception as exc:  # noqa: BLE001 - surfaced to the investigator
             QMessageBox.critical(self, "Could not write manifest", str(exc))
             return
-        QMessageBox.information(
-            self, "Manifest written", f"{len(rows)} item(s) written to:\n{target}"
-        )
+        message = f"{len(rows)} item(s) written to:\n{target}"
+        if not record_export(
+            self.evidence_service.session, user, self.case_context.case_id,
+            "export_evidence_manifest", target, len(rows),
+        ):
+            message += "\n\nThis export could not be recorded in the case history."
+        QMessageBox.information(self, "Manifest written", message)
 
     # ------------------------------------------------------------- progress
     def _open_progress(

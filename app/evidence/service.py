@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.auth.models import User
 from app.config import get_config
 from app.evidence.models import CustodyEvent, Evidence, EvidenceHash, EvidenceStatus, EvidenceType, HashAlgorithm
+from app.util.export import iso_utc
 
 if TYPE_CHECKING:
     from app.auth.models import Case
@@ -1199,13 +1200,10 @@ class EvidenceService:
                 "size_bytes": evidence.size_bytes,
                 "hashes": references,
                 "last_verified": (
-                    max(item.verified_at for item in verified).isoformat()
+                    iso_utc(max(item.verified_at for item in verified))
                     if verified else ""
                 ),
-                "registered_at": (
-                    evidence.registered_at.isoformat()
-                    if evidence.registered_at else ""
-                ),
+                "registered_at": iso_utc(evidence.registered_at) or "",
                 "custody_events": len(evidence.custody_events),
             })
         return rows

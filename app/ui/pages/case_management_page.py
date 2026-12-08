@@ -30,11 +30,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.audit.service import record_export
 from app.auth.models import User, UserRole
 from app.cases.service import CaseService
 from app.ui.base import OutlineIcon, ResponsivePage, StatCard
 from app.ui.theme.tokens import Color, Spacing, Typography
-from app.util.time import format_local_date
+from app.util.export import csv_safe, iso_utc
+from app.util.time import format_local_date, format_with_zone
 
 if TYPE_CHECKING:
     pass
@@ -660,7 +662,8 @@ class CaseManagementPage(ResponsivePage):
 
         try:
             import csv
-            from io import StringIO
+
+            from app.db.session import session_scope
 
             # Get selected cases
             cases_to_export = []
@@ -677,25 +680,34 @@ class CaseManagementPage(ResponsivePage):
                 QMessageBox.warning(self, "No Cases", "No valid cases selected for export.")
                 return
 
-            output = StringIO()
-            writer = csv.writer(output)
-            writer.writerow(["Case ID", "Title", "Status", "Priority", "Assignee", "Created", "Last Updated"])
+            rows = [
+                csv_safe({
+                    "Case ID": case.case_id,
+                    "Title": case.title,
+                    "Status": case.status,
+                    "Priority": case.priority,
+                    "Assignee": case.assignee.full_name if case.assignee else "Unassigned",
+                    "Created": format_with_zone(case.created_at),
+                    "Last Updated": format_with_zone(case.updated_at),
+                })
+                for case in cases_to_export
+            ]
+            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+                writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
 
-            for case in cases_to_export:
-                writer.writerow([
-                    case.case_id,
-                    case.title,
-                    case.status,
-                    case.priority,
-                    case.assignee.full_name if case.assignee else "Unassigned",
-                    format_local_date(case.created_at) if case.created_at else "",
-                    format_local_date(case.updated_at) if case.updated_at else "",
-                ])
-
-            with open(path, "w", newline="", encoding="utf-8") as f:
-                f.write(output.getvalue())
-
-            QMessageBox.information(self, "Export Complete", f"Exported {len(cases_to_export)} cases to {path}")
+            message = f"Exported {len(rows)} cases to {path}"
+            with session_scope() as session:
+                recorded = [
+                    record_export(
+                        session, self.current_user, case.id, "export_case_list", path, len(rows)
+                    )
+                    for case in cases_to_export
+                ]
+            if not all(recorded):
+                message += "\n\nThis export could not be recorded in the case history."
+            QMessageBox.information(self, "Export Complete", message)
 
         except Exception as e:
             QMessageBox.critical(self, "Export Failed", f"Failed to export cases: {e}")
@@ -1014,61 +1026,75 @@ class CaseManagementPage(ResponsivePage):
                 artifacts = session.query(Artifact).filter(Artifact.case_id == case.id).all()
                 findings = session.query(Finding).filter(Finding.case_id == case.id).all()
 
-            export_data = {
-                "case": {
-                    "case_id": case.case_id,
-                    "title": case.title,
-                    "description": case.description,
-                    "objective": case.objective,
-                    "status": case.status,
-                    "priority": case.priority,
-                    "created_at": case.created_at.isoformat() if case.created_at else None,
-                    "updated_at": case.updated_at.isoformat() if case.updated_at else None,
-                    "closed_at": case.closed_at.isoformat() if case.closed_at else None,
-                },
-                "evidence": [
-                    {
-                        "evidence_id": e.evidence_id,
-                        "name": e.name,
-                        "type": e.evidence_type.value,
-                        "size_bytes": e.size_bytes,
-                        "hashes": {h.algorithm.value: h.hash_value for h in e.hashes},
-                    } for e in evidence
-                ],
-                "examinations": [
-                    {
-                        "job_id": e.job_id,
-                        "operation": e.operation.value,
-                        "status": e.status.value,
-                        "started_at": e.started_at.isoformat() if e.started_at else None,
-                        "completed_at": e.completed_at.isoformat() if e.completed_at else None,
-                    } for e in examinations
-                ],
-                "artifacts": [
-                    {
-                        "artifact_id": a.artifact_id,
-                        "type": a.artifact_type.value,
-                        "name": a.name,
-                        "source_path": a.source_path,
-                        "content_text": a.content_text,
-                        "content_hash": a.content_hash,
-                    } for a in artifacts
-                ],
-                "findings": [
-                    {
-                        "finding_id": f.finding_id,
-                        "title": f.title,
-                        "status": f.status.value,
-                        "origin": f.origin.value,
-                    } for f in findings
-                ],
-                "exported_at": datetime.now(timezone.utc).isoformat(),
-            }
+                export_data = {
+                    "case": {
+                        "case_id": case.case_id,
+                        "title": case.title,
+                        "description": case.description,
+                        "objective": case.objective,
+                        "status": case.status,
+                        "priority": case.priority,
+                        "created_at": iso_utc(case.created_at),
+                        "updated_at": iso_utc(case.updated_at),
+                        "closed_at": iso_utc(case.closed_at),
+                    },
+                    "evidence": [
+                        {
+                            "evidence_id": e.evidence_id,
+                            "name": e.name,
+                            "type": e.evidence_type.value,
+                            "size_bytes": e.size_bytes,
+                            "hashes": {
+                                h.algorithm.value: h.hash_value
+                                for h in e.hashes if h.is_reference
+                            },
+                            "removed": e.is_removed,
+                        } for e in evidence
+                    ],
+                    "examinations": [
+                        {
+                            "job_id": e.job_id,
+                            "operation": e.operation.value,
+                            "status": e.status.value,
+                            "started_at": iso_utc(e.started_at),
+                            "completed_at": iso_utc(e.completed_at),
+                        } for e in examinations
+                    ],
+                    "artifacts": [
+                        {
+                            "artifact_id": a.artifact_id,
+                            "type": a.artifact_type.value,
+                            "name": a.name,
+                            "source_path": a.source_path,
+                            "content_text": a.content_text,
+                            "content_hash": a.content_hash,
+                        } for a in artifacts
+                    ],
+                    "findings": [
+                        {
+                            "finding_id": f.finding_id,
+                            "title": f.title,
+                            "status": f.status.value,
+                            "origin": f.origin.value,
+                        } for f in findings
+                    ],
+                    "exported_at": datetime.now(timezone.utc).isoformat(),
+                }
 
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(export_data, f, indent=2, default=str)
 
-            QMessageBox.information(self, "Export Complete", f"Case exported to {path}")
+            message = f"Case exported to {path}"
+            with session_scope() as session:
+                records = sum(
+                    len(export_data[key])
+                    for key in ("evidence", "examinations", "artifacts", "findings")
+                )
+                if not record_export(
+                    session, self.current_user, case.id, "export_case", path, records
+                ):
+                    message += "\n\nThis export could not be recorded in the case history."
+            QMessageBox.information(self, "Export Complete", message)
 
         except Exception as e:
             QMessageBox.critical(self, "Export Failed", f"Failed to export case: {e}")

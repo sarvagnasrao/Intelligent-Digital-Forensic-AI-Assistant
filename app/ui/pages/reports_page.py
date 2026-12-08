@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.audit.service import record_export
 from app.reports.models import Report
 from app.reports.templates import (
     BUILTIN_DEFAULT_ID,
@@ -1002,7 +1003,13 @@ class ReportsPage(ResponsivePage):
         except OSError as exc:
             QMessageBox.critical(self, "Export failed", str(exc))
             return
-        QMessageBox.information(self, "Exported", f"Report exported to {save_path}")
+        message = f"Report exported to {save_path}"
+        if not record_export(
+            self.report_service.session, self._active_user(), report.case_id,
+            "export_report", save_path, 1,
+        ):
+            message += "\n\nThis export could not be recorded in the case history."
+        QMessageBox.information(self, "Exported", message)
 
     @staticmethod
     def _format_size(bytes_val: int) -> str:

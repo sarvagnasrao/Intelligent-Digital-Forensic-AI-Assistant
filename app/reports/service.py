@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.artifacts.models import Artifact
 from app.audit.models import AuditEvent
+from app.audit.service import AuditService
 from app.auth.models import User
 from app.cases.models import Case
 from app.config import get_config
@@ -187,6 +188,11 @@ class ReportService:
             })
             report.finding_ids_json = json.dumps([f.finding_id for f in findings])
             report.artifact_ids_json = json.dumps([a.artifact_id for a in artifacts])
+            AuditService(self.session).log_event(
+                event_type="report", action="generate", result="success",
+                user=generated_by, case_id=case_id, target_type="report",
+                target_id=report.id, details={"report_id": report.report_id, "title": title},
+            )
 
             self.session.commit()
             return report

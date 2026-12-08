@@ -705,6 +705,30 @@ class AnalysisService:
             & (func.coalesce(func.json_extract(details, "$.unsupported_after_rebuild"), 0) != 1)
         )
 
+    def top_identifiers(
+        self, case_id: int, artifact_ids: list[int], limit: int = 3
+    ) -> list[str]:
+        """Identifiers found in the most of these files; paths and times excluded."""
+        from app.evidence.models import Evidence
+
+        files = func.count(func.distinct(Entity.artifact_id))
+        value = func.min(Entity.value)
+        return list(self.session.scalars(
+            select(value)
+            .join(Artifact, Entity.artifact_id == Artifact.id)
+            .join(Evidence, Artifact.evidence_id == Evidence.id)
+            .where(
+                Entity.case_id == case_id,
+                Entity.artifact_id.in_(artifact_ids),
+                Entity.entity_type.not_in((EntityType.FILE_PATH, EntityType.TIMESTAMP)),
+                Entity.normalized_value.is_not(None),
+                Evidence.removed_at.is_(None),
+            )
+            .group_by(Entity.entity_type, Entity.normalized_value)
+            .order_by(files.desc(), value)
+            .limit(limit)
+        ))
+
     def list_entities(
         self,
         case_id: int,

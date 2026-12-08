@@ -279,6 +279,12 @@ class CaseService:
         running_job_count = count(
             ExaminationJob, active_exams, ExaminationJob.status == JobStatus.RUNNING
         )
+        # Archived evidence cannot be examined, so it is not work still to do.
+        examinable_ids = active_evidence_ids.where(Evidence.status != EvidenceStatus.ARCHIVED)
+        examinable_count = count(
+            Evidence, active_evidence, Evidence.status != EvidenceStatus.ARCHIVED
+        )
+        active_exams = ExaminationJob.evidence_id.in_(examinable_ids)
         failed_job_count = count(
             ExaminationJob, active_exams,
             ExaminationJob.status.in_((JobStatus.FAILED, JobStatus.INTERRUPTED)),
@@ -294,16 +300,14 @@ class CaseService:
 
         active_artifacts = Artifact.evidence_id.in_(active_evidence_ids)
         artifact_count = count(Artifact, active_artifacts)
-        searchable_count = count(
-            Artifact, active_artifacts, Artifact.content_text.is_not(None),
-            Artifact.content_text != "",
-        )
+        # The indexer skips blank text, so counting it would never reach zero.
+        has_text = func.trim(Artifact.content_text, " \t\r\n\f\v") != ""
+        searchable_count = count(Artifact, active_artifacts, has_text)
         indexed_count = count(
             Artifact, active_artifacts,
-            Artifact.index_status == IndexStatus.INDEXED,
-            Artifact.content_text.is_not(None), Artifact.content_text != "",
+            Artifact.index_status == IndexStatus.INDEXED, has_text,
         )
-        analysis_active = AnalysisJob.evidence_id.in_(active_evidence_ids)
+        analysis_active = AnalysisJob.evidence_id.in_(examinable_ids)
         analysis_running_count = count(
             AnalysisJob, analysis_active,
             AnalysisJob.status == AnalysisJobStatus.RUNNING,
@@ -347,15 +351,15 @@ class CaseService:
                 f"{verified_count}/{evidence_count}",
             ),
             "examination": stage(
-                "not_started" if not evidence_count else (
+                "not_started" if not examinable_count else (
                     "needs_attention" if failed_job_count else
-                    "complete" if examined_evidence_count == evidence_count else
+                    "complete" if examined_evidence_count == examinable_count else
                     "in_progress" if running_job_count else "not_started"
                 ),
-                ("No active evidence to examine." if not evidence_count else
-                 f"{examined_evidence_count} of {evidence_count} active evidence items examined; "
+                ("No active evidence to examine." if not examinable_count else
+                 f"{examined_evidence_count} of {examinable_count} active evidence items examined; "
                  f"{running_job_count} running, {failed_job_count} failed/interrupted."),
-                f"{examined_evidence_count}/{evidence_count}",
+                f"{examined_evidence_count}/{examinable_count}",
             ),
             "artifacts": stage(
                 "not_started" if not examined_evidence_count else (
@@ -380,36 +384,56 @@ class CaseService:
             ),
         }
 
+        def action(part: str, key: str, title: str, detail: str) -> dict[str, str]:
+            return {"part": part, "key": key, "title": title, "detail": detail}
+
         if not evidence_count:
-            next_action = {"key": "evidence", "title": "Register evidence", "detail":
-                           "Add active evidence to start the case workflow."}
+            next_action = action("evidence", "evidence", "Register evidence",
+                                 "Add active evidence to start the case workflow.")
         elif failed_integrity_count:
-            next_action = {"key": "evidence", "title": "Resolve integrity issues", "detail":
-                           f"{failed_integrity_count} active evidence item(s) have a failed integrity check."}
+            next_action = action(
+                "evidence", "evidence", "Resolve integrity issues",
+                f"{failed_integrity_count} active evidence item(s) have a failed integrity check.")
         elif verified_count < evidence_count:
-            next_action = {"key": "evidence", "title": "Verify evidence integrity", "detail":
-                           f"Verify {evidence_count - verified_count} active evidence item(s) before examination."}
+            next_action = action(
+                "evidence", "evidence", "Verify evidence integrity",
+                f"Verify {evidence_count - verified_count} active evidence item(s) before examination.")
         elif failed_job_count:
-            next_action = {"key": "examination", "title": "Review failed examinations", "detail":
-                           f"{failed_job_count} examination job(s) failed or were interrupted."}
-        elif examined_evidence_count < evidence_count:
-            next_action = {"key": "examination", "title": "Examine remaining evidence", "detail":
-                           f"{evidence_count - examined_evidence_count} active evidence item(s) still need examination."}
+            next_action = action(
+                "examine", "examination", "Review failed examinations",
+                f"{failed_job_count} examination job(s) failed or were interrupted.")
+        elif examined_evidence_count < examinable_count:
+            next_action = action(
+                "examine", "examination", "Examine remaining evidence",
+                f"{examinable_count - examined_evidence_count} active evidence item(s) still need examination.")
         elif not artifact_count:
-            next_action = {"key": "examination", "title": "Review extraction results", "detail":
-                           "Examination has completed but no active artifact records were found."}
+            next_action = action(
+                "examine", "examination", "Review extraction results",
+                "Examination has completed but no active artifact records were found.")
         elif indexed_count < searchable_count:
-            next_action = {"key": "artifacts", "title": "Index extracted text", "detail":
-                           f"{searchable_count - indexed_count} text-bearing artifact(s) remain unindexed."}
+            next_action = action(
+                "index", "artifacts", "Index extracted text",
+                f"{searchable_count - indexed_count} text-bearing artifact(s) remain unindexed.")
         elif analysis_failed_count or analyzed_evidence_count < analysis_eligible_count:
-            next_action = {"key": "entities", "title": "Review entity analysis", "detail":
-                           "Check the analysis queue for pending or failed case analysis."}
+            next_action = action(
+                "index", "entities", "Review entity analysis",
+                "Check the analysis queue for pending or failed case analysis.")
         elif review_count:
-            next_action = {"key": "findings", "title": "Review case findings", "detail":
-                           f"{review_count} finding(s) need investigator review."}
+            next_action = action(
+                "findings", "findings", "Review case findings",
+                f"{review_count} finding(s) need investigator review.")
+        elif not verified_findings:
+            next_action = action(
+                "findings", "findings", "Record findings",
+                "No finding is verified yet. Record what the evidence shows and verify it.")
+        elif self._report_is_current(case_id):
+            next_action = action(
+                "done", "reports", "Case is up to date",
+                "No finding has changed since the latest completed report.")
         else:
-            next_action = {"key": "reports", "title": "Generate a case report", "detail":
-                           "Core processing is up to date. Reporting is optional."}
+            next_action = action(
+                "report", "reports", "Generate a case report",
+                "Core processing is up to date. Reporting is optional.")
 
         activity = self.session.execute(
             select(AuditEvent)
@@ -451,6 +475,19 @@ class CaseService:
                 for event in activity
             ],
         }
+
+    def _report_is_current(self, case_id: int) -> bool:
+        """Whether a completed report is newer than the last change to a finding."""
+        from app.audit.models import AuditEvent
+        from app.reports.models import Report, ReportStatus
+
+        reported = self.session.scalar(select(func.max(Report.completed_at)).where(
+            Report.case_id == case_id, Report.status == ReportStatus.COMPLETED
+        ))
+        changed = self.session.scalar(select(func.max(AuditEvent.timestamp)).where(
+            AuditEvent.case_id == case_id, AuditEvent.event_type == "finding"
+        ))
+        return reported is not None and (changed is None or reported > changed)
 
     def get_recent_activity(self, user: User, limit: int = 10) -> list[dict]:
         """Get recent case activity for dashboard."""

@@ -5,7 +5,7 @@ import logging
 import threading
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -810,6 +810,9 @@ class NavigationController(QObject):
         self.main_window = main_window
         self.sidebar_collapsed = False
         self._current_user: User | None = None
+        self._session_timer = QTimer(self)
+        self._session_timer.setSingleShot(True)
+        self._session_timer.timeout.connect(self._expire_session)
         self._stack = QStackedWidget()
         self.main_window.setCentralWidget(self._stack)
 
@@ -836,8 +839,24 @@ class NavigationController(QObject):
         self.show_global()
         self.global_shell.show_page_by_key("settings")
 
+    def start_session_timer(self) -> None:
+        self._session_timer.start(get_config().auth.access_token_expire_minutes * 60_000)
+
+    def _expire_session(self) -> None:
+        # Signing out underneath an open dialog would strand it over the login.
+        if QApplication.activeModalWidget() is not None:
+            self._session_timer.start(60_000)
+            return
+        QMessageBox.information(
+            self.main_window,
+            "Session ended",
+            "Your session timed out. Sign in again to continue.",
+        )
+        self.logout(confirm=False)
+
     def set_user(self, user: User):
         self._current_user = user
+        self.start_session_timer()
         self.global_shell.case_mgmt_page.set_user(user)
         self.global_shell.header.set_user(user)
         self.case_shell.rail.set_user(
@@ -892,16 +911,18 @@ class NavigationController(QObject):
         # and page body, so the status bar shows a neutral message instead.
         self.main_window.statusBar().showMessage(tr("Ready"))
 
-    def logout(self):
-        reply = QMessageBox.question(
-            self.main_window,
-            "Log out",
-            "Log out of IDFA?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
+    def logout(self, *, confirm: bool = True):
+        if confirm:
+            reply = QMessageBox.question(
+                self.main_window,
+                "Log out",
+                "Log out of IDFA?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+        self._session_timer.stop()
 
         if self._current_user is not None:
             try:

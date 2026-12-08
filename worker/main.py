@@ -1382,9 +1382,10 @@ def _examine_sync_unlocked(request: ExamineRequest) -> ExamineResponse:
             "filesystem_detection", "file_traversal", "file_extraction",
             "artifact_extraction", "deleted_recovery", "full_examination",
         }
+        # Each of these is appended only after its own partition mounted. Do not
+        # consult _fs_info here: it holds just the last mount attempt.
         filesystem_result = any(
-            r.get("type") in ("filesystem", "file_list", "deleted_files")
-            or (r.get("type") == "artifacts" and (_fs_info is not None or r.get("data", {}).get("single_file")))
+            r.get("type") in ("filesystem", "file_list", "artifacts", "deleted_files")
             for r in results
         )
         if operation in filesystem_ops and _is_disk_image(image_path) and not filesystem_result:

@@ -1795,7 +1795,6 @@ class EvidencePage(ResponsivePage):
         self._open_progress(
             "Verifying Integrity",
             f"Hashing {len(selection)} item(s)…",
-            cancelable=False,
         )
         self._verify_thread = _VerifyThread([pk for pk, _ in selection], user.id)
         self._verify_thread.progress.connect(
@@ -1982,7 +1981,7 @@ class EvidencePage(ResponsivePage):
         if not destination:
             return
 
-        self._open_progress("Exporting Evidence", "Copying…", cancelable=True)
+        self._open_progress("Exporting Evidence", "Copying…")
         self._export_thread = _ExportThread(evidence.id, destination, user.id)
         self._export_thread.progress.connect(
             lambda message, percent: self._set_progress(message, percent)
@@ -2036,7 +2035,7 @@ class EvidencePage(ResponsivePage):
             return
 
         self._open_progress(
-            "Checking Reference Hash", "Hashing the stored copy…", cancelable=True
+            "Checking Reference Hash", "Hashing the stored copy…"
         )
         self._hash_thread = _ReferenceHashThread(
             evidence.id, data["algorithm"], data["value"], data["note"], user.id
@@ -2299,23 +2298,19 @@ class EvidencePage(ResponsivePage):
         QMessageBox.information(self, "Manifest written", message)
 
     # ------------------------------------------------------------- progress
-    def _open_progress(
-        self, title: str, message: str, cancelable: bool = False
-    ) -> QProgressDialog:
+    def _open_progress(self, title: str, message: str) -> QProgressDialog:
         self._close_progress()
-        progress = QProgressDialog(message, "Cancel" if cancelable else "", 0, 100, self)
+        progress = QProgressDialog(message, "", 0, 100, self)
         progress.setWindowTitle(title)
         progress.setWindowModality(Qt.WindowModality.NonModal)
         # QProgressDialog may retain and style an empty Cancel button even when
         # constructed with an empty label (it appears as a blank outlined box).
-        if not cancelable:
-            progress.setCancelButton(None)
+        # No Cancel: none of these workers can be stopped part-way.
+        progress.setCancelButton(None)
         progress.setMinimumWidth(360)
         progress.setMinimumDuration(0)
         progress.setAutoClose(False)
         progress.setAutoReset(False)
-        if cancelable:
-            progress.canceled.connect(self._cancel_current_thread)
         progress.show()
         self._progress = progress
         return progress
@@ -2327,15 +2322,10 @@ class EvidencePage(ResponsivePage):
         self._progress.setValue(percent)
 
     def _close_progress(self) -> None:
-        # close() emits canceled, which comes back here; detach first.
-        progress, self._progress = self._progress, None
-        if progress is not None:
-            progress.close()
-            progress.deleteLater()
-
-    def _cancel_current_thread(self) -> None:
-        """Ask the running worker to stop between items, then close the dialog."""
-        self._close_progress()
+        if self._progress is not None:
+            self._progress.close()
+            self._progress.deleteLater()
+            self._progress = None
 
     def _track(self, thread: QThread) -> None:
         """Keep a worker alive until it finishes.

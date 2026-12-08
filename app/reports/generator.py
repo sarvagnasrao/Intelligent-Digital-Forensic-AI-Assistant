@@ -1023,7 +1023,9 @@ class ReportGenerator:
         return story
 
     def _render_finding(self, finding: "Finding") -> list:
-        story: list = [Paragraph(_rich(finding.finding_id), self.styles["FindingTitle"])]
+        title = getattr(finding, "title", None)
+        heading = f"{finding.finding_id}: {title}" if title else finding.finding_id
+        story: list = [Paragraph(_rich(heading), self.styles["FindingTitle"])]
         meta = [
             f"Status: {finding.status.value.replace('_', ' ').title()}",
             f"Origin: {finding.origin.value.replace('_', ' ').title()}",
@@ -1031,8 +1033,10 @@ class ReportGenerator:
             f" on {format_with_offset(finding.created_at) if finding.created_at else '-'}",
         ]
         if finding.verified_at:
+            # Rejection is stored in the same two fields as verification.
+            decision = "Rejected" if finding.status.value == "rejected" else "Verified"
             meta.append(
-                f"Verified by: {finding.verified_by.full_name if finding.verified_by else '-'}"
+                f"{decision} by: {finding.verified_by.full_name if finding.verified_by else '-'}"
                 f" on {format_with_offset(finding.verified_at)}"
             )
         story.append(Paragraph(_rich(" | ".join(meta)), self.styles["FindingMeta"]))

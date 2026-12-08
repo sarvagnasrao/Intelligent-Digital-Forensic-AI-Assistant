@@ -184,7 +184,10 @@ def test_sqlite_retrieval_guard_and_provenance(tmp_path, monkeypatch, config_hom
 
                 async def hybrid_search(self, case_id, question, **limits):
                     assert (case_id, question) == (1, bench.QUESTION)
-                    assert limits == {"keyword_limit": 100, "semantic_limit": 100}
+                    assert limits == {
+                        "keyword_limit": 100, "semantic_limit": 100,
+                        "keyword_query": search_module.question_keyword_query(bench.QUESTION),
+                    }
                     return results
 
                 async def close(self):

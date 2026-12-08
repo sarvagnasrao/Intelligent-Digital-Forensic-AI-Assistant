@@ -1225,6 +1225,7 @@ class ArtifactsSearchPage(ResponsivePage):
         mode_idx = self.mode_tabs.currentIndex()
         modes = ["Keyword", "Semantic", "Hybrid"]
         mode = modes[mode_idx]
+        self._active_mode = mode
 
         artifact_type = None
         if self.type_filter.currentIndex() > 0:
@@ -1301,6 +1302,13 @@ class ArtifactsSearchPage(ResponsivePage):
                 f"{len(results)} of {returned_count} returned result(s) · "
                 "content filter applied after search limits"
             )
+        warning = (
+            getattr(self.search_service, "last_warning", None)
+            if getattr(self, "_active_mode", None) == "Hybrid" else None
+        )
+        self.result_summary.setWordWrap(True)
+        if warning:
+            self.result_summary.setText(f"{self.result_summary.text()}\n⚠️ {warning}")
 
     def _on_search_error(self, error: str):
         self.progress_bar.hide()

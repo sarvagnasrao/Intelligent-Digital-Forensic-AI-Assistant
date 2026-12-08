@@ -167,7 +167,17 @@ def purge_artifact_rows(session: Session, artifacts: Sequence[Artifact]) -> int:
 
 # FTS5 operators and quoting. If any of these appear, the query is treated as
 # FTS5 syntax rather than plain words.
-_FTS_SYNTAX = re.compile(r'["*()]|\b(?:OR|AND|NOT|NEAR)\b', re.IGNORECASE)
+# Operators count only in capitals, as FTS5 itself requires.
+_FTS_SYNTAX = re.compile(r'["*()]|\b(?:OR|AND|NOT|NEAR)\b')
+
+# Grammar words that would match nearly every file if searched for.
+_STOP_WORDS = frozenset("""
+a about all am an and any are as at be been but by can could did do does for
+from had has have he her him his how i if in into is it its me my near no not
+of on or our she should show so some tell than that the their them then there
+these they this those to was we were what when where which who whom whose why
+will with would you your find give list please anyone anything someone something
+""".split())
 
 
 class SearchError(RuntimeError):
@@ -192,6 +202,21 @@ def build_fts_query(query: str) -> str:
         if term:
             terms.append(f'"{term}"*')
     return " ".join(terms)
+
+
+def meaningful_words(question: str) -> list[str]:
+    """The words of a plain-language question that are worth searching for."""
+    words: list[str] = []
+    for word in re.findall(r"[\w@.+-]+", question or ""):
+        word = word.strip(".+-").casefold()
+        if len(word) > 1 and word not in _STOP_WORDS and word not in words:
+            words.append(word)
+    return words
+
+
+def question_keyword_query(question: str) -> str:
+    """FTS5 query matching any meaningful word; empty when there is none."""
+    return " OR ".join(f'"{word}"' for word in meaningful_words(question))
 
 
 def query_terms(query: str) -> list[str]:
@@ -278,6 +303,8 @@ class SearchService:
         self.session = session
         self.config = get_config()
         self._client: httpx.AsyncClient | None = None
+        # Set by hybrid_search when only the keyword half could run.
+        self.last_warning: str | None = None
 
     @property
     def client(self) -> httpx.AsyncClient:
@@ -440,10 +467,8 @@ class SearchService:
             params["evidence_id"] = evidence_id
         if artifact_type:
             sql += " AND a.artifact_type = :artifact_type"
-            params["artifact_type"] = (
-                artifact_type.value
-                if hasattr(artifact_type, "value") else str(artifact_type)
-            )
+            # The column stores the enum name (DOCUMENT), not its value.
+            params["artifact_type"] = getattr(artifact_type, "name", str(artifact_type))
 
         if date_from:
             sql += " AND date(a.created_time) >= :date_from"
@@ -609,11 +634,20 @@ class SearchService:
         date_to: date | None = None,
         evidence_id: int | None = None,
     ) -> list[dict]:
-        """Search Qdrant chunk vectors and collapse hits to one row per file."""
+        """Search Qdrant chunk vectors and collapse hits to one row per file.
+
+        Raises SearchError when the search could not run, so that a failure is
+        never mistaken for "nothing found".
+        """
+        if not (query or "").strip():
+            return []
         try:
             query_vector = await self._get_embedding(query)
             if not query_vector:
-                return []
+                raise SearchError(
+                    "No embedding could be produced for the query. Check that the "
+                    "embedding model is available."
+                )
 
             collection_name = f"{self.config.qdrant.collection_prefix}{case_id}"
             # Ask for more chunk hits than files wanted: several hits can
@@ -646,8 +680,15 @@ class SearchService:
                 json=search_payload,
                 timeout=30.0,
             )
+            if response.status_code == 404:
+                raise SearchError(
+                    "This case has no semantic index yet. Index the case, then "
+                    "search again."
+                )
             if response.status_code != 200:
-                return []
+                raise SearchError(
+                    f"The vector database returned HTTP {response.status_code}."
+                )
 
             best: dict[str, dict] = {}
             for hit in response.json().get("result", []):
@@ -712,11 +753,13 @@ class SearchService:
             results.sort(key=lambda item: item["score"], reverse=True)
             return results[:max(1, int(limit))]
 
-        except Exception:
-            # Semantic search is optional: a stopped Qdrant or Ollama must not
-            # make the page unusable. The caller falls back to keyword results
-            # in hybrid mode.
-            return []
+        except SearchError:
+            raise
+        except Exception as exc:
+            raise SearchError(
+                "The embedding service or vector database could not be used "
+                f"({type(exc).__name__}: {exc})."
+            ) from exc
 
     # ------------------------------------------------------------------
     # Hybrid search
@@ -733,20 +776,38 @@ class SearchService:
         date_to: date | None = None,
         regex: bool = False,
         evidence_id: int | None = None,
+        keyword_query: str | None = None,
     ) -> list[dict]:
-        """Combine keyword and semantic search with Reciprocal Rank Fusion."""
+        """Combine keyword and semantic search with Reciprocal Rank Fusion.
+
+        ``keyword_query`` replaces ``query`` for the keyword half only. If the
+        semantic half cannot run, the keyword hits are returned and
+        ``last_warning`` says why.
+        """
         import asyncio
 
+        self.last_warning = None
         keyword_task = self.keyword_search(
-            case_id, query, artifact_type, keyword_limit, regex=regex,
+            case_id, query if keyword_query is None else keyword_query,
+            artifact_type, keyword_limit, regex=regex,
             date_from=date_from, date_to=date_to, evidence_id=evidence_id,
         )
-        semantic_task = self.semantic_search(
-            case_id, query, artifact_type, semantic_limit,
-            date_from=date_from, date_to=date_to, evidence_id=evidence_id,
-        )
+
+        async def semantic_or_warning() -> list[dict]:
+            try:
+                return await self.semantic_search(
+                    case_id, query, artifact_type, semantic_limit,
+                    date_from=date_from, date_to=date_to, evidence_id=evidence_id,
+                )
+            except SearchError as exc:
+                self.last_warning = (
+                    f"Semantic search did not run: {exc} "
+                    "These results are from keyword search only."
+                )
+                return []
+
         keyword_results, semantic_results = await asyncio.gather(
-            keyword_task, semantic_task
+            keyword_task, semantic_or_warning()
         )
 
         merged: dict[str, dict] = {}

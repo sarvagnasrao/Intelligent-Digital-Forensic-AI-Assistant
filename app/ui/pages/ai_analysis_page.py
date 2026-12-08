@@ -1012,6 +1012,7 @@ class AskWorker(QObject):
             "answer": "",
             "citations": [],
             "error": None,
+            "warning": None,
         }
         session = None
         try:
@@ -1046,6 +1047,7 @@ class AskWorker(QObject):
                     )
                     return
                 result["citations"] = [item["citation"] for item in retrieved]
+                result["warning"] = getattr(self, "search_warning", None)
                 if self.cancelled.is_set():
                     return
                 if not retrieved:
@@ -1054,6 +1056,9 @@ class AskWorker(QObject):
                         "Try different terms or confirm that the evidence has been examined "
                         "and semantically indexed. No unrelated artifacts were sent to AI."
                     )
+                    if result["warning"]:
+                        result["error"] += f"\n\n{result['warning']}"
+                        result["warning"] = None
                     return
                 answer, used_citations = self._generate(
                     [item["context"] for item in retrieved]
@@ -1089,8 +1094,8 @@ class AskWorker(QObject):
         """Retrieve only artifacts returned by case-scoped hybrid search.
 
         Semantic search needs an embedding model and a populated collection;
-        when either is missing hybrid_search simply returns keyword hits, and
-        A no-hit result stays empty; unrelated recent artifacts are not a safe
+        when either is missing hybrid_search returns keyword hits only and
+        ``search_warning`` records why. A no-hit result stays empty; unrelated recent artifacts are not a safe
         substitute for retrieved evidence.
         """
         references = list(dict.fromkeys(
@@ -1121,8 +1126,9 @@ class AskWorker(QObject):
                     for reference in references]
 
         results: list[dict] = []
+        self.search_warning = None
         try:
-            from app.artifacts.service import SearchService
+            from app.artifacts.service import SearchService, question_keyword_query
 
             service: "SearchService" = SearchService(session)
             loop = asyncio.new_event_loop()
@@ -1131,8 +1137,10 @@ class AskWorker(QObject):
                     service.hybrid_search(
                         self.case_id, self.question,
                         keyword_limit=100, semantic_limit=100,
+                        keyword_query=question_keyword_query(self.question),
                     )
                 )
+                self.search_warning = getattr(service, "last_warning", None)
             finally:
                 try:
                     loop.run_until_complete(service.close())
@@ -1205,7 +1213,9 @@ class AskWorker(QObject):
             # Keyword-only retrieval still needs an attributable passage, not
             # the beginning of an unrelated long file. Center a bounded window
             # on the earliest literal query term and preserve its source span.
-            terms = [term for term in re.findall(r"[\w@.+-]+", self.question) if len(term) > 1]
+            from app.artifacts.service import meaningful_words
+
+            terms = meaningful_words(self.question)
             match_positions = [
                 position
                 for term in terms
@@ -2285,6 +2295,15 @@ class AIAnalysisPage(ResponsivePage):
 
         citations = result.get("citations") or []
         error = result.get("error")
+        warning = result.get("warning")
+        if warning and not error:
+            # Shown beside the answer, not inside it, so it is not saved as
+            # part of a finding.
+            warning_message = f"⚠️ {warning}"
+            self._add_message(warning_message, is_user=False)
+            self._save_chat_message(
+                "assistant", warning_message, mode=result.get("mode") or "analysis",
+            )
         if error:
             error_message = f"⚠️ {error}"
             self._add_message(error_message, is_user=False)

@@ -27,7 +27,7 @@ from app.audit.models import AuditEvent
 from app.ui.base import CaseContext, ResponsivePage
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
-from app.util.time import format_local_date, format_with_zone
+from app.util.time import format_local_date, format_with_zone, to_local
 
 
 class AuditTableModel(QStandardItemModel):
@@ -192,7 +192,7 @@ class GlobalAuditPage(ResponsivePage):
             event_user = (event.user.username if event.user else "System").casefold()
             if username and username not in event_user:
                 continue
-            event_date = event.timestamp.date() if event.timestamp else None
+            event_date = to_local(event.timestamp).date() if event.timestamp else None
             if from_date and (event_date is None or event_date < from_date):
                 continue
             if to_date and (event_date is None or event_date > to_date):

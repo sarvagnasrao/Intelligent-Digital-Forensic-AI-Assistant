@@ -40,7 +40,7 @@ from app.ui.base import CaseContext, ResponsivePage, file_tag, fit_columns
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
 from app.util.export import csv_safe
-from app.util.time import format_local_date, format_with_zone
+from app.util.time import format_local_date, format_with_zone, to_local
 
 
 class AuditTableModel(QStandardItemModel):
@@ -515,7 +515,7 @@ class AuditPage(ResponsivePage):
         from_date, to_date = self._date_range()
 
         def in_date_range(timestamp):
-            event_date = timestamp.date() if timestamp else None
+            event_date = to_local(timestamp).date() if timestamp else None
             return not (
                 (from_date and (event_date is None or event_date < from_date))
                 or (to_date and (event_date is None or event_date > to_date))

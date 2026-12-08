@@ -2123,6 +2123,7 @@ class SettingsPage(ResponsivePage):
             reset_config()
             self._load_current_settings()
             ThemeManager().set_mode(get_config().ui.theme)
+            LanguageManager().set_language(get_config().ui.language)
             self.settings_applied.emit()
             QMessageBox.information(
                 self, "Settings Reset", "Settings have been reset to defaults."

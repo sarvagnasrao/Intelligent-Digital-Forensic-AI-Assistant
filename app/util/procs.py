@@ -74,11 +74,13 @@ def http_ok(url: str, timeout: float = 1.0) -> bool:
         return False
 
 
-def wait_http(url: str, seconds: float = 30.0, interval: float = 0.5) -> bool:
+def wait_http(
+    url: str, seconds: float = 30.0, interval: float = 0.5, timeout: float = 1.0
+) -> bool:
     """Poll ``url`` until it answers 200 or the timeout expires."""
     waited = 0.0
     while waited <= seconds:
-        if http_ok(url):
+        if http_ok(url, timeout=timeout):
             return True
         import time
 
@@ -87,11 +89,13 @@ def wait_http(url: str, seconds: float = 30.0, interval: float = 0.5) -> bool:
     return False
 
 
-def wait_down(url: str, seconds: float = 10.0, interval: float = 0.5) -> bool:
+def wait_down(
+    url: str, seconds: float = 10.0, interval: float = 0.5, timeout: float = 1.0
+) -> bool:
     """Poll ``url`` until it stops answering, e.g. after terminating a service."""
     waited = 0.0
     while waited <= seconds:
-        if not http_ok(url):
+        if not http_ok(url, timeout=timeout):
             return True
         import time
 

@@ -708,10 +708,11 @@ class CaseManagementPage(ResponsivePage):
         role_value = getattr(role, "value", role)
         is_admin = str(role_value).strip().lower() == UserRole.ADMIN.value
 
+        from app.db.session import session_scope
+
         investigators = []
         if is_admin:
             from app.auth.service import AuthService
-            from app.db.session import session_scope
 
             with session_scope() as session:
                 auth_service = AuthService(session)

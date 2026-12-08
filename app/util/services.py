@@ -129,6 +129,19 @@ def _health_url(key: str) -> str:
     return f"{config.ollama.host.rstrip('/')}/api/tags"
 
 
+def health_timeout(key: str) -> float:
+    """How long one health request may take.
+
+    The worker's /health asks Ollama and Qdrant before it answers, which takes
+    several seconds when either is off.
+    """
+    return 8.0 if key == WORKER else 1.0
+
+
+def _healthy(key: str) -> bool:
+    return procs.http_ok(_health_url(key), timeout=health_timeout(key))
+
+
 def _pid_name(key: str) -> str:
     return {
         WORKER: "worker",
@@ -155,7 +168,7 @@ def statuses() -> list[ServiceStatus]:
         if key == OLLAMA and not uses_local_ollama():
             needed = False
 
-        healthy = procs.http_ok(_health_url(key))
+        healthy = _healthy(key)
         owned = procs.is_alive(_pid_name(key))
 
         if not needed:
@@ -191,7 +204,7 @@ def start(key: str) -> tuple[bool, str]:
         return False, "Ollama could not be started. Check that it is installed."
 
     if key == WORKER:
-        if procs.http_ok(_health_url(WORKER)):
+        if _healthy(WORKER):
             return True, "The forensic worker is already running."
         host, port = _split_url(config.worker.url, 8000)
         process = _spawn(
@@ -203,7 +216,9 @@ def start(key: str) -> tuple[bool, str]:
         procs.write_pid("worker", process.pid)
         # A cold start also runs the database setup, which can take a while on a
         # laptop; 90s leaves room without hiding a genuinely broken worker.
-        if procs.wait_http(_health_url(WORKER), seconds=90):
+        if procs.wait_http(
+            _health_url(WORKER), seconds=90, timeout=health_timeout(WORKER)
+        ):
             # The launcher shim is not the server; record the process that
             # actually holds the port so Stop targets the right one.
             procs.write_pid("worker", procs.listener_pid(port) or process.pid)
@@ -214,7 +229,7 @@ def start(key: str) -> tuple[bool, str]:
         return False, "The worker did not answer within 90 seconds. See the worker log."
 
     if key == QDRANT:
-        if procs.http_ok(_health_url(QDRANT)):
+        if _healthy(QDRANT):
             return True, "Qdrant is already running."
         executable = PROJECT_ROOT / "tools" / "qdrant" / "qdrant.exe"
         if not executable.is_file():
@@ -248,7 +263,9 @@ def stop(key: str) -> tuple[bool, str]:
 
     if key == WORKER:
         if procs.stop_pid("worker", names=procs.PYTHON_NAMES):
-            if procs.wait_down(_health_url(WORKER), seconds=10):
+            if procs.wait_down(
+                _health_url(WORKER), seconds=10, timeout=health_timeout(WORKER)
+            ):
                 return True, "The forensic worker was stopped."
             return False, (
                 "The worker process ended, but port "

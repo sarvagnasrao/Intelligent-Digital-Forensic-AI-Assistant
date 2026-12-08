@@ -377,11 +377,11 @@ class ExaminationService:
                 )
                 self.session.add(exam_result)
 
-                # Both operations carry artifact rows: ``full_examination``
-                # reports "artifacts", ``file_traversal`` reports "file_list".
-                # Only the first used to be ingested, so a traversal job left
-                # nothing to search.
-                if res.get("type") in ("artifacts", "file_list"):
+                # Three result types carry artifact rows: ``full_examination``
+                # reports "artifacts", ``file_traversal`` reports "file_list"
+                # and ``deleted_recovery`` reports "deleted_files". A type left
+                # out here finishes "successfully" and saves nothing.
+                if res.get("type") in ("artifacts", "file_list", "deleted_files"):
                     data = res.get("data", {})
                     partition_coverage = extraction_coverage(
                         data.get("artifacts") or data.get("files") or []

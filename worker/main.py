@@ -1339,29 +1339,33 @@ def _examine_sync_unlocked(request: ExamineRequest) -> ExamineResponse:
 
         elif operation == "deleted_recovery":
             # Focus on deleted files; deleted entries retain metadata only.
-            partition_offset = requested_offset
-            if _fs_info is None:
-                get_filesystem_info(image_path, partition_offset)
+            partitions = into_selected_partitions(get_partitions(image_path))
+            for idx, part in enumerate(partitions):
+                partition_offset = int(part.get("offset", 0))
+                report_progress(
+                    15 + idx * 5,
+                    f"Mounting filesystem on partition {idx + 1}/{len(partitions)}",
+                )
+                fs_info = get_filesystem_info(image_path, partition_offset)
+                if "error" in fs_info:
+                    warn_partition(part, fs_info)
+                    continue
 
-            # Fallback: filter deleted from full walk
-            report_progress(20, "Scanning filesystem for deleted entries")
-            def recovery_progress(processed, count, current=""):
-                extraction_progress(processed, count, current)
-            all_artifacts = walk_and_extract_artifacts(
-                image_path,
-                partition_offset,
-                deep_extraction=deep_extraction,
-                job_id=job_id,
-                progress_callback=recovery_progress,
-            )
-            deleted_artifacts = [a for a in all_artifacts if a.get("deleted")]
-
-            results.append({
-                "type": "deleted_files",
-                "data": {"files": deleted_artifacts, "partition_offset": partition_offset},
-                "summary": f"Recovered {len(deleted_artifacts)} deleted files",
-                "artifact_count": len(deleted_artifacts),
-            })
+                report_progress(20, "Scanning filesystem for deleted entries")
+                all_artifacts = walk_and_extract_artifacts(
+                    image_path,
+                    partition_offset,
+                    deep_extraction=deep_extraction,
+                    job_id=job_id,
+                    progress_callback=extraction_progress,
+                )
+                deleted_artifacts = [a for a in all_artifacts if a.get("deleted")]
+                results.append({
+                    "type": "deleted_files",
+                    "data": {"files": deleted_artifacts, "partition_offset": partition_offset},
+                    "summary": f"Recovered {len(deleted_artifacts)} deleted files",
+                    "artifact_count": len(deleted_artifacts),
+                })
 
         else:
             return ExamineResponse(success=False, error=f"Unknown operation: {operation}")
@@ -1375,8 +1379,7 @@ def _examine_sync_unlocked(request: ExamineRequest) -> ExamineResponse:
             "artifact_extraction", "deleted_recovery", "full_examination",
         }
         filesystem_result = any(
-            r.get("type") in ("filesystem", "file_list")
-            or (r.get("type") == "deleted_files" and _fs_info is not None)
+            r.get("type") in ("filesystem", "file_list", "deleted_files")
             or (r.get("type") == "artifacts" and (_fs_info is not None or r.get("data", {}).get("single_file")))
             for r in results
         )

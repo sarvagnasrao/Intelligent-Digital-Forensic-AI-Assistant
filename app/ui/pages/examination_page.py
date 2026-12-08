@@ -430,6 +430,10 @@ class ExaminationPage(ResponsivePage):
             return
 
         try:
+            # Examinations save status through other sessions; reread it.
+            session = getattr(self.evidence_service, "session", None)
+            if session is not None:
+                session.expire_all()
             evidence = self.evidence_service.get_evidence_by_case(
                 self.case_context.case_id
             )

@@ -62,9 +62,8 @@ def invalidate_reviewed_sources(
 ) -> None:
     """Invalidate reviews in the same transaction as a source change.
 
-    Losing a source (removed evidence, deleted artifacts) reopens any finding
-    that links to it. Changed extracted text reopens identity hypotheses only,
-    because their review rests on exact excerpts.
+    Removed evidence, deleted artifacts and changed extracted text each reopen
+    every reviewed finding that links to the source.
     """
     sources = (evidence_id, artifact_id, deleted_artifact_ids)
     if sum(source is not None for source in sources) != 1:
@@ -87,8 +86,6 @@ def invalidate_reviewed_sources(
     from app.audit.service import AuditService
 
     for finding in session.scalars(query.distinct()).all():
-        if artifact_id is not None and not is_identity_hypothesis(finding):
-            continue
         # Already reopened earlier in this transaction.
         if finding.status == FindingStatus.DRAFT:
             continue

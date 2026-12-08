@@ -1,6 +1,7 @@
 """A reviewed finding that loses a linked source has to be reviewed again."""
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -11,6 +12,7 @@ from app.audit.models import AuditEvent
 from app.auth.models import Case, User
 from app.evidence.models import Evidence
 from app.evidence.service import EvidenceService
+from app.examination.service import ExaminationService
 from app.findings.models import FindingStatus
 from app.findings.service import FindingService
 from tests.test_search import add_artifact, session  # noqa: F401
@@ -75,3 +77,27 @@ def test_removing_evidence_returns_an_ordinary_finding_to_draft(session):  # noq
     assert EvidenceService(session).remove_evidence(evidence.id, user, "Withdrawn")
 
     assert_needs_review(session, finding, user)
+
+
+def test_reexamination_reopens_an_ordinary_finding_only_when_text_changes(session):  # noqa: F811
+    artifact = add_artifact(
+        session, artifact_id="ART-1", name="a.txt", path="/a.txt", content="paid on Monday"
+    )
+    user, case, finding = reviewed_finding(session, artifact)
+    service = ExaminationService(session)
+
+    def ingest(text):
+        found = {"path": "/a.txt", "name": "a.txt", "content_text": text}
+        asyncio.run(service._create_artifact_records(
+            case.id, artifact.evidence_id, None, {"artifacts": [found]},
+            commit_interval=False,
+        ))
+
+    ingest("paid on Monday")
+    assert finding.status == FindingStatus.VERIFIED
+
+    ingest("paid on Friday")
+    assert finding.status == FindingStatus.DRAFT
+    assert "extracted text changed" in finding.verification_notes
+    [event] = invalidations(session)
+    assert json.loads(event.details_json)["previous_review_notes"] == "Original review"

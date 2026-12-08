@@ -1660,6 +1660,7 @@ class EvidencePage(ResponsivePage):
         if not index.isValid():
             return
         if index.row() not in self._selected_rows():
+            self.table_view.clearSelection()  # selectRow alone adds in multi-select
             self.table_view.selectRow(index.row())
 
         evidence = self._single_selection()

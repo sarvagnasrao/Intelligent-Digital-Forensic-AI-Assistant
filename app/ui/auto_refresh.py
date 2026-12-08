@@ -89,8 +89,8 @@ class AutoRefreshController(QObject):
         """Refresh the visible page once. Safe to call directly."""
         from PySide6.QtWidgets import QApplication
 
-        # Never reload a table out from under an open dialog or message box.
-        if QApplication.activeModalWidget() is not None:
+        # Never reload a page out from under an open dialog, menu or drop-down.
+        if QApplication.activeModalWidget() or QApplication.activePopupWidget():
             return
 
         page = self._current_page()

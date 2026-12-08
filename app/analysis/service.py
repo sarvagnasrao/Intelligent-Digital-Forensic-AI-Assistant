@@ -250,7 +250,9 @@ class AnalysisService:
             stmt = stmt.where(AnalysisJob.case_id == case_id)
         return list(
             self.session.execute(
-                stmt.order_by(AnalysisJob.id.desc()).limit(max(1, limit))
+                stmt.order_by(AnalysisJob.id.desc()).limit(max(1, limit)),
+                # The runner saves progress through its own session.
+                execution_options={"populate_existing": True},
             ).scalars()
         )
 

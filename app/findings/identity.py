@@ -6,6 +6,7 @@ This module never infers identity from a relationship or an identifier.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -56,10 +57,17 @@ def invalidate_reviewed_sources(
     *,
     evidence_id: int | None = None,
     artifact_id: int | None = None,
+    deleted_artifact_ids: Sequence[int] | None = None,
     user: User | None = None,
 ) -> None:
-    """Invalidate reviews in the same transaction as a source change."""
-    if (evidence_id is None) == (artifact_id is None):
+    """Invalidate reviews in the same transaction as a source change.
+
+    Losing a source (removed evidence, deleted artifacts) reopens any finding
+    that links to it. Changed extracted text reopens identity hypotheses only,
+    because their review rests on exact excerpts.
+    """
+    sources = (evidence_id, artifact_id, deleted_artifact_ids)
+    if sum(source is not None for source in sources) != 1:
         raise ValueError("Specify exactly one evidence or artifact source.")
     query = (
         select(Finding)
@@ -67,25 +75,28 @@ def invalidate_reviewed_sources(
         .join(Artifact)
         .where(Finding.status.in_((FindingStatus.VERIFIED, FindingStatus.REJECTED)))
     )
-    query = (
-        query.where(Artifact.evidence_id == evidence_id)
-        if evidence_id is not None
-        else query.where(Artifact.id == artifact_id)
-    )
+    if evidence_id is not None:
+        query = query.where(Artifact.evidence_id == evidence_id)
+        reason = "linked evidence was removed"
+    elif artifact_id is not None:
+        query = query.where(Artifact.id == artifact_id)
+        reason = "linked extracted text changed"
+    else:
+        query = query.where(Artifact.id.in_(deleted_artifact_ids))
+        reason = "a linked artifact was deleted"
     from app.audit.service import AuditService
 
     for finding in session.scalars(query.distinct()).all():
-        if not is_identity_hypothesis(finding):
+        if artifact_id is not None and not is_identity_hypothesis(finding):
             continue
-        reason = (
-            "linked evidence was removed"
-            if evidence_id is not None
-            else "linked extracted text changed"
-        )
+        # Already reopened earlier in this transaction.
+        if finding.status == FindingStatus.DRAFT:
+            continue
         details = {
             "reason": reason,
             "evidence_id": evidence_id,
             "artifact_id": artifact_id,
+            "deleted_artifact_ids": list(deleted_artifact_ids or []),
             "previous_status": finding.status.value,
             "previous_reviewer_id": finding.verified_by_id,
             "previous_reviewed_at": finding.verified_at.isoformat()

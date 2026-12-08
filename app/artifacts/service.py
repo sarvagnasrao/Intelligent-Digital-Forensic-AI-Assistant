@@ -46,7 +46,9 @@ SNIPPET_WIDTH = 240
 REGEX_SCAN_LIMIT = 5000
 
 
-def purge_artifact_rows(session: Session, artifacts: Sequence[Artifact]) -> int:
+def purge_artifact_rows(
+    session: Session, artifacts: Sequence[Artifact], *, user=None
+) -> int:
     """Delete artifact records and their dependent analysis/index rows.
 
     Source evidence files are never touched. Relationship graph rows that cite
@@ -105,6 +107,7 @@ def purge_artifact_rows(session: Session, artifacts: Sequence[Artifact]) -> int:
 
     from app.analysis.models import EntityRelationship
     from app.artifacts.models import Entity, TimelineEvent
+    from app.findings.identity import invalidate_reviewed_sources
     from app.findings.models import Finding, FindingArtifactLink
 
     artifact_refs = {
@@ -152,6 +155,8 @@ def purge_artifact_rows(session: Session, artifacts: Sequence[Artifact]) -> int:
             (TimelineEvent.artifact_id.in_(batch))
             | (TimelineEvent.entity_id.in_(entity_ids))
         ), execution_options={"synchronize_session": False})
+        # Before the links go: they are how the affected findings are found.
+        invalidate_reviewed_sources(session, deleted_artifact_ids=batch, user=user)
         session.execute(delete(FindingArtifactLink).where(
             FindingArtifactLink.artifact_id.in_(batch)
         ), execution_options={"synchronize_session": False})
@@ -406,7 +411,7 @@ class SearchService:
             target_id=artifact.id,
             details=details,
         )
-        purge_artifact_rows(self.session, [artifact])
+        purge_artifact_rows(self.session, [artifact], user=deleted_by)
         return True
 
     async def _get_embedding(self, text_value: str) -> list[float]:

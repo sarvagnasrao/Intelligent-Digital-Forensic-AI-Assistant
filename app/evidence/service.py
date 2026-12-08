@@ -849,7 +849,7 @@ class EvidenceService:
                 Artifact.id, Artifact.case_id, Artifact.artifact_id, Artifact.vector_id,
             )).where(Artifact.evidence_id == evidence.id)
         ).scalars().all()
-        purge_artifact_rows(self.session, artifacts)
+        purge_artifact_rows(self.session, artifacts, user=performed_by)
         self.session.execute(delete(AnalysisJob).where(
             AnalysisJob.evidence_id == evidence.id
         ))

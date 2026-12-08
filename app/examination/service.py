@@ -895,7 +895,7 @@ class ExaminationService:
                 Artifact.id, Artifact.case_id, Artifact.artifact_id, Artifact.vector_id,
             )).where(Artifact.examination_job_id == job.id)
         ).scalars().all())
-        artifact_count = purge_artifact_rows(self.session, artifacts)
+        artifact_count = purge_artifact_rows(self.session, artifacts, user=deleted_by)
         self.session.execute(delete(AnalysisJob).where(
             AnalysisJob.examination_job_id == job.id
         ))

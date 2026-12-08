@@ -795,8 +795,9 @@ class ArtifactsSearchPage(ResponsivePage):
         ("Custom range", "custom"),
     )
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None, nav=None):
         super().__init__(parent=parent)
+        self.nav = nav
         self.artifact_file_ready.connect(self._on_artifact_file_ready)
         self.case_context: CaseContext | None = None
         self.search_service: "SearchService | None" = None

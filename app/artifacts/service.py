@@ -372,6 +372,10 @@ class SearchService:
         artifact = self.session.get(Artifact, artifact_db_id)
         if artifact is None or artifact.case_id != case_id:
             return False
+        from app.auth.service import AuthService
+
+        if not AuthService(self.session).user_can_write_case(deleted_by, case_id):
+            raise PermissionError("Read-only users cannot delete artifacts")
         from app.analysis.models import AnalysisJob, AnalysisJobStatus
 
         active = self.session.execute(

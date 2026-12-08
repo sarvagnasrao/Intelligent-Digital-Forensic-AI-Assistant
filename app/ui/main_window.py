@@ -398,7 +398,7 @@ class CaseShell(QWidget):
         self.overview_page = OverviewPage()
         self.evidence_page = EvidencePage(nav=self)
         self.examination_page = ExaminationPage(nav=self)
-        self.artifacts_page = ArtifactsSearchPage()
+        self.artifacts_page = ArtifactsSearchPage(nav=self)
         self.ai_page = AIAnalysisPage(nav=self)
         self.entities_page = EntitiesTimelinePage()
         self.findings_page = FindingsPage(nav=self)

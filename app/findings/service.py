@@ -25,6 +25,27 @@ class FindingService:
         if user is None or not user.is_active or not AuthService(self.session).user_can_write_case(user, case_id):
             raise PermissionError("An active user with write access to the case is required")
 
+    def _require_support(self, finding_id: int) -> None:
+        """A verified finding must rest on evidence that is still in the case."""
+        from app.evidence.models import Evidence
+
+        supported = self.session.execute(
+            select(FindingArtifactLink.finding_id)
+            .join(Artifact, FindingArtifactLink.artifact_id == Artifact.id)
+            .join(Evidence, Artifact.evidence_id == Evidence.id)
+            .where(
+                FindingArtifactLink.finding_id == finding_id,
+                FindingArtifactLink.relevance == "supports",
+                Evidence.removed_at.is_(None),
+            )
+            .limit(1)
+        ).first()
+        if supported is None:
+            raise ValueError(
+                "Link at least one supporting artifact from active evidence "
+                "before verifying this finding."
+            )
+
     def _generate_finding_id(self, case_id: int) -> str:
         """Generate next finding ID for case (F001, F002, ...)."""
         stmt = select(Finding).where(Finding.case_id == case_id).order_by(Finding.id.desc())
@@ -119,6 +140,8 @@ class FindingService:
                     "Use the review operations to verify or reject an identity hypothesis."
                 )
             validate_identity_hypothesis(self.session, finding, description)
+        if status == FindingStatus.VERIFIED:
+            self._require_support(finding.id)
         changed = (
             (title is not None and title != finding.title)
             or (description is not None and description != finding.description)
@@ -164,6 +187,7 @@ class FindingService:
 
         if is_identity_hypothesis(finding):
             validate_identity_hypothesis(self.session, finding)
+        self._require_support(finding.id)
         finding.status = FindingStatus.VERIFIED
         finding.verified_by = verified_by
         finding.verified_at = datetime.now(UTC)

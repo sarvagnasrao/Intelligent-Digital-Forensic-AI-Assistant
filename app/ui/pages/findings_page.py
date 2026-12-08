@@ -722,7 +722,11 @@ class FindingsPage(ResponsivePage):
                 self.finding_service.reject_finding(finding.id, user, notes.strip() or None)
             else:
                 self.finding_service.update_finding(finding.id, status=status, updated_by=user)
-            self._audit(user, finding, "review", {"status": status.value, "notes": notes.strip()})
+            self._audit(user, finding, "review", {
+                "status": status.value,
+                "notes": notes.strip(),
+                "self_review": finding.created_by_id == user.id,
+            })
             session.commit()
             self._refresh_selection(ref)
         except Exception as exc:

@@ -77,6 +77,8 @@ def test_create_filter_and_review_uses_signed_in_user(finding_page, monkeypatch)
     page._on_new_finding()
     finding = session.scalar(select(Finding).where(Finding.case_id == case.id))
     assert finding.created_by_id == user.id
+    page.finding_service.link_artifact(finding.id, _artifact.id, actor=user)
+    session.commit()
     page.table_view.selectRow(0)
     monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *args, **kwargs: ("Checked source", True))
     page.detail_pane.verify_btn.click()
@@ -95,10 +97,16 @@ def test_create_filter_and_review_uses_signed_in_user(finding_page, monkeypatch)
 def test_linking_and_unlinking_artifact_returns_reviewed_finding_to_draft(finding_page, monkeypatch):
     from PySide6.QtWidgets import QInputDialog
 
+    from app.artifacts.models import Artifact, ArtifactType
     from app.findings.models import FindingStatus
 
     page, session, case, user, artifact, _ = finding_page
     finding = page.finding_service.create_finding(case.id, "Test", "Description", user)
+    support = Artifact(artifact_id="ART-0001-2", case_id=case.id, evidence_id=artifact.evidence_id,
+                       name="first.txt", artifact_type=ArtifactType.FILE, content_text="source")
+    session.add(support)
+    session.flush()
+    page.finding_service.link_artifact(finding.id, support.id, actor=user)
     page.finding_service.verify_finding(finding.id, user, "Reviewed")
     session.commit()
     page.refresh()
@@ -107,14 +115,14 @@ def test_linking_and_unlinking_artifact_returns_reviewed_finding_to_draft(findin
     page.detail_pane.link_btn.click()
     assert finding.status == FindingStatus.DRAFT
     assert finding.verified_at is None
-    assert len(page.finding_service.get_finding_artifacts(finding.id)) == 1
+    assert len(page.finding_service.get_finding_artifacts(finding.id)) == 2
     page.finding_service.verify_finding(finding.id, user, "Reviewed again")
     session.commit()
     monkeypatch.setattr(QInputDialog, "getItem", lambda *args, **kwargs: (args[3][0], True))
     page.detail_pane.unlink_btn.click()
     assert finding.status == FindingStatus.DRAFT
     assert finding.verified_at is None
-    assert page.finding_service.get_finding_artifacts(finding.id) == []
+    assert len(page.finding_service.get_finding_artifacts(finding.id)) == 1
 
 
 def test_reject_edit_and_mark_under_review(finding_page, monkeypatch):

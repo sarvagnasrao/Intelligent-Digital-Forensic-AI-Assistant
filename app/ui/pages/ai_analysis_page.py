@@ -59,7 +59,7 @@ class ChatModelCombo(QComboBox):
         items.setStyleSheet(
             "QListWidget::item { padding: 6px 10px; }"
             "QListWidget::item:hover, QListWidget::item:selected {"
-            " background: #25466f; color: white; border-radius: 4px; }"
+            f" background: {Color.ACCENT_STRONG.name()}; color: {Color.TEXT_PRIMARY.name()}; border-radius: 4px; }}"
         )
         items.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         layout.addWidget(search)

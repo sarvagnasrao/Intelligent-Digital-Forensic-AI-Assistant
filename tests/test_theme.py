@@ -132,3 +132,37 @@ def test_inline_styled_widget_is_restyled_on_switch(qt_app):
     ThemeManager().set_mode("light")
 
     assert LIGHT.text_primary in label.styleSheet()
+
+
+def test_dark_palette_is_ink_and_brass():
+    assert (DARK.bg_primary, DARK.bg_secondary, DARK.bg_tertiary) == ("#10141c", "#171d28", "#1f2735")
+    assert (DARK.rail, DARK.spine, DARK.border_default) == ("#0b0f16", "#0d1118", "#2b3547")
+    assert (DARK.text_primary, DARK.text_secondary, DARK.faint) == ("#e9edf4", "#8e9bb0", "#5c687d")
+    assert (DARK.brass, DARK.brass_tint, DARK.accent) == ("#e0ad5b", "#2c2519", "#e0ad5b")
+    assert (DARK.file, DARK.entity, DARK.good, DARK.bad) == ("#63c1bd", "#a99bec", "#7fca97", "#ee7d72")
+    assert (DARK.seal_border, DARK.seal_bg) == ("#2f5741", "#14261d")
+
+
+def test_light_palette_roles():
+    assert (LIGHT.bg_primary, LIGHT.bg_secondary, LIGHT.bg_tertiary) == ("#f4f6f9", "#ffffff", "#eaeef4")
+    assert (LIGHT.border_default, LIGHT.text_primary, LIGHT.text_secondary, LIGHT.accent) == (
+        "#d3dae5", "#171d28", "#556278", "#8a5a12")
+
+
+def _contrast(a: str, b: str) -> float:
+    def lum(value):
+        channels = [int(value[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b_ = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b_
+
+    high, low = sorted((lum(a), lum(b)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+@pytest.mark.parametrize("palette", [DARK, LIGHT], ids=["dark", "light"])
+def test_readable_text_roles_meet_contrast(palette):
+    for role in ("text_primary", "text_secondary", "text_muted", "text_hint"):
+        for surface in (palette.bg_primary, palette.bg_secondary):
+            assert _contrast(getattr(palette, role), surface) >= 4.5, role
+    assert _contrast(palette.on_accent, palette.accent) >= 4.5
+    assert _contrast(palette.button_text, palette.button_bg) >= 4.5

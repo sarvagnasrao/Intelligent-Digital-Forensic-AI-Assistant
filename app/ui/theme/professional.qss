@@ -117,7 +117,7 @@ QToolTip {
     background: @bg-tertiary;
     color: @text-primary;
     border: 1px solid @border-default;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 8px 12px;
     font-size: 12px;
 }
@@ -129,17 +129,34 @@ QPushButton {
     background-color: @button-bg;
     color: @button-text;
     border: 1px solid @border-default;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 0 16px;
     font-weight: 500;
     min-height: 36px;
 }
 QPushButton:hover {
-    background-color: @accent-hover;
+    background-color: @bg-elevated;
     border-color: @accent;
 }
 QPushButton:pressed {
+    background-color: @brass-tint;
+}
+QPushButton[primary="true"] {
+    background-color: @accent;
+    color: @on-accent;
+    border-color: @accent;
+    font-weight: 600;
+}
+QPushButton[primary="true"]:hover {
+    background-color: @accent-hover;
+}
+QPushButton[primary="true"]:pressed {
     background-color: @accent-pressed;
+}
+QPushButton[primary="true"]:disabled {
+    background-color: @bg-disabled;
+    color: @text-muted;
+    border-color: @border-subtle;
 }
 QPushButton:disabled {
     background-color: @bg-disabled;
@@ -228,7 +245,7 @@ QLineEdit, QComboBox, QDateEdit, QTimeEdit, QDateTimeEdit {
     background-color: @bg-input;
     color: @text-primary;
     border: 1px solid @border-default;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 0 12px;
     font-size: 13px;
     selection-background-color: @accent;
@@ -239,7 +256,7 @@ QTextEdit, QPlainTextEdit {
     background-color: @bg-input;
     color: @text-primary;
     border: 1px solid @border-default;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 10px 12px;
     font-size: 13px;
     selection-background-color: @accent;
@@ -293,7 +310,7 @@ QSpinBox, QDoubleSpinBox {
     background-color: @bg-input;
     color: @text-primary;
     border: 1px solid @border-default;
-    border-radius: 6px;
+    border-radius: 8px;
     min-height: 36px;
     padding: 0 34px 0 0;
 }
@@ -424,7 +441,7 @@ QTableView, QTreeView, QListView {
     background: @bg-secondary;
     alternate-background-color: @bg-card;
     border: 1px solid @border-subtle;
-    border-radius: 6px;
+    border-radius: 8px;
     gridline-color: @border-subtle;
     selection-background-color: @accent-strong;
     selection-color: @text-primary;
@@ -505,7 +522,7 @@ QTreeView::branch:open:has-children:has-siblings {
    -------------------------------------------------------------------------- */
 QTabWidget::pane {
     border: 1px solid @border-default;
-    border-radius: 6px;
+    border-radius: 8px;
     top: -1px;
     background: @bg-secondary;
 }
@@ -540,7 +557,7 @@ QGroupBox {
     font-size: 12px;
     color: @text-primary;
     border: 1px solid @border-default;
-    border-radius: 6px;
+    border-radius: 8px;
     margin-top: 18px;
     padding: 14px 12px 10px 12px;
 }
@@ -592,7 +609,7 @@ QMenuBar::item:selected {
 QMenu {
     background: @bg-secondary;
     border: 1px solid @border-default;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 4px;
 }
 QMenu::item {
@@ -721,7 +738,7 @@ QLabel[pathFree="true"] {
 QFrame#SettingsPaths {
     background: @bg-primary;
     border: 1px solid @border-subtle;
-    border-radius: 6px;
+    border-radius: 8px;
 }
 
 /* --------------------------------------------------------------------------
@@ -770,7 +787,7 @@ QWidget#DetailActions {
     border-top: 1px solid @border-subtle;
 }
 QFrame#StatusStrip {
-    border-radius: 6px;
+    border-radius: 8px;
 }
 QPushButton#AIStatusAction {
     min-height: 0;
@@ -781,7 +798,7 @@ QLabel#AIServiceStatus {
     color: @text-secondary;
     background: @bg-primary;
     border: 1px solid @ai-border;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 4px 8px;
 }
 QLabel#AIServiceStatus[status="ok"] {
@@ -810,7 +827,7 @@ QLabel#AIServiceStatus[status="partial"], QLabel#AIServiceStatus[status="checkin
     color: @text-muted;
     background: @bg-secondary;
     border-top: 1px solid @border-subtle;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 8px 12px;
 }
 QFrame#SettingsFooter, QFrame#PageActionBar {
@@ -853,7 +870,7 @@ QToolButton#SettingsAdvancedToggle {
 QPushButton[navItem="true"] {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: 8px;
     color: @text-secondary;
     text-align: left;
     padding: 8px 12px;
@@ -963,7 +980,7 @@ QLabel[testResult="idle"] { color: @text-muted; }
 }
 #NavList::item {
     padding: 12px 16px;
-    border-radius: 6px;
+    border-radius: 8px;
     color: @text-secondary;
     font-size: 13px;
     font-weight: 500;
@@ -1205,7 +1222,7 @@ QListWidget#QuickSwitcherList::item {
     min-height: 36px;
     padding: 7px 12px;
     margin: 2px 1px;
-    border-radius: 6px;
+    border-radius: 8px;
 }
 QListWidget#QuickSwitcherList::item:hover {
     background: @bg-tertiary;
@@ -1285,3 +1302,32 @@ QToolButton#QuickNavigationButton:hover {
 QToolButton#QuickNavigationButton:focus {
     border-color: @accent;
 }
+
+/* --------------------------------------------------------------------------
+   Ink and brass: case frame and shared roles
+   -------------------------------------------------------------------------- */
+QFrame#CaseRail { background: @rail; border-right: 1px solid @border-default; }
+QFrame#CaseRail QToolButton {
+    background: transparent; color: @text-secondary; border: 1px solid transparent;
+    border-radius: 8px; padding: 5px 2px; font-size: 11px;
+}
+QFrame#CaseRail QToolButton:hover { background: @bg-tertiary; color: @text-primary; }
+QFrame#CaseRail QToolButton:focus { border-color: @accent; }
+QFrame#CaseRail QToolButton:checked { background: @brass-tint; color: @brass; }
+QFrame#CaseRail QLabel#RailDot { color: @brass; background: transparent; }
+QFrame#CaseTopBar { background: @bg-secondary; border-bottom: 1px solid @border-default; }
+QPushButton#SealChip, QLabel#AIChip { border-radius: 8px; padding: 0 12px; min-height: 28px; }
+QPushButton#SealChip[tone="good"] { background: @seal-bg; border: 1px solid @seal-border; color: @good; }
+QPushButton#SealChip[tone="bad"] { background: @error-bg; border: 1px solid @bad; color: @bad; }
+QPushButton#SealChip[tone="neutral"] { background: transparent; border: 1px solid @border-default; color: @text-secondary; }
+QLabel#AIChip[tone="brass"] { background: @brass-tint; border: 1px solid @brass; color: @brass; }
+QLabel#AIChip[tone="good"] { border: 1px solid @seal-border; color: @good; }
+QLabel#AIChip[tone="bad"] { border: 1px solid @bad; color: @bad; }
+QLabel#AIChip[tone="neutral"] { border: 1px solid @border-default; color: @text-secondary; }
+QFrame#Panel { background: @bg-secondary; border: 1px solid @border-default; border-radius: 12px; }
+QLabel#Headline { font-family: "Bahnschrift", "Segoe UI"; font-size: 22px; color: @text-primary; }
+QLabel#Mono { font-family: "Consolas", monospace; color: @text-value; }
+QLabel#Faint { color: @faint; }
+QLabel#FileTag { color: @file; }
+QLabel#EntityTag { color: @entity; }
+QWidget#TimeSpine { background: @spine; border-top: 1px solid @border-default; }

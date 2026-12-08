@@ -96,7 +96,7 @@ class Spacing:
 @dataclass(frozen=True)
 class Radius:
     SM = 4
-    MD = 6
+    MD = 8
     LG = 8
     XL = 12
     FULL = 9999
@@ -106,6 +106,8 @@ class Radius:
 class Typography:
     # QFont expects one family name; CSS fallback lists are only valid in QSS.
     FONT_FAMILY = "Segoe UI"
+    HEADING_FAMILY = "Bahnschrift"
+    MONO_FAMILY = "Consolas"
     DISPLAY_LG = (32, QFont.Weight.Medium, 1.2, -0.02)
     DISPLAY_MD = (24, QFont.Weight.Medium, 1.3, -0.01)
     HEADING_LG = (20, QFont.Weight.DemiBold, 1.3, 0)

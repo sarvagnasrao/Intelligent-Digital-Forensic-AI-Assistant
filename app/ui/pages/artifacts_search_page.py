@@ -414,7 +414,9 @@ class ArtifactDocumentDialog(QDialog):
             self._pdf_status_label.show()
 
     def _highlight_query(self, query: str):
-        terms = list(dict.fromkeys(re.findall(r"\w+", query, flags=re.UNICODE)))
+        # No space: one value (an e-mail, a phone number), as in the result rows.
+        terms = (list(dict.fromkeys(re.findall(r"\w+", query))) if " " in query
+                 else [query.strip('"*')])
         selections = []
         self._text_matches = []
         self._text_match_index = -1
@@ -645,7 +647,11 @@ class ArtifactDetailPane(QFrame):
         self.where_label.setText(where)
         self.where_label.setToolTip(_plain(where))
         content = artifact.content_text or "(no text content)"
+        # Qt keeps one character per line break; CRLF would shift every highlight.
+        content = content.replace("\r\n", "\n").replace("\r", "\n")
         terms = list(dict.fromkeys(re.findall(r"\w+", query, flags=re.UNICODE)))
+        if " " not in query.strip():
+            terms = ["".join(terms)]  # one value: don't mark each "1" of a phone number
 
         # Center the preview on the first literal search-term occurrence, even
         # when the hit is deep in a long extracted document.

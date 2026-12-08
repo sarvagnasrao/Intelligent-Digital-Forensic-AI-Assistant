@@ -214,6 +214,81 @@ class FindingService:
         self.session.flush()
         return finding
 
+    def draft_targets(self, case_id: int) -> list[Finding]:
+        """Findings that files can still be added to."""
+        from app.findings.identity import is_identity_hypothesis
+
+        return [
+            finding for finding in self.list_findings(case_id, status=FindingStatus.DRAFT)
+            if not is_identity_hypothesis(finding)
+        ]
+
+    def add_sources(
+        self, finding_id: int, artifact_ids: list[int], relevance: str, actor: User
+    ) -> int:
+        """Link several files to a finding, all or none; returns how many were new.
+
+        Does not commit.
+        """
+        from app.audit.service import AuditService
+        from app.evidence.models import Evidence
+        from app.findings.identity import is_identity_hypothesis
+
+        finding = self.get_finding(finding_id)
+        if finding is None:
+            raise ValueError("That finding no longer exists.")
+        self._require_writer(actor, finding.case_id)
+        if is_identity_hypothesis(finding):
+            raise ValueError(
+                "Identity sources cannot be changed here; create a new hypothesis "
+                "with the revised sources."
+            )
+        if relevance not in ("supports", "contradicts", "contextual"):
+            raise ValueError(f"Unknown relevance: {relevance}")
+        wanted = list(dict.fromkeys(artifact_ids))
+        found = {
+            artifact.id: artifact
+            for artifact in self.session.scalars(
+                select(Artifact)
+                .join(Evidence, Artifact.evidence_id == Evidence.id)
+                .where(
+                    Artifact.id.in_(wanted),
+                    Artifact.case_id == finding.case_id,
+                    Evidence.removed_at.is_(None),
+                )
+            )
+        }
+        if len(found) != len(wanted):
+            raise ValueError(
+                "Artifact must belong to active evidence in the same case as the finding."
+            )
+        linked = {item.id for item in self.get_finding_artifacts(finding.id)}
+        new = [found[key] for key in wanted if key not in linked]
+        for artifact in new:
+            self.link_artifact(finding.id, artifact.id, relevance, actor=actor)
+            AuditService(self.session).log_event(
+                event_type="finding", action="link_artifact", result="success", user=actor,
+                case_id=finding.case_id, target_type="finding", target_id=finding.id,
+                details={
+                    "finding_id": finding.finding_id,
+                    "artifact_id": artifact.artifact_id,
+                    "relevance": relevance,
+                },
+            )
+        if new:
+            self.invalidate_review(finding)
+            self.session.flush()
+        return len(new)
+
+    @staticmethod
+    def invalidate_review(finding: Finding) -> None:
+        """A changed finding has to be reviewed again."""
+        if finding.status in (FindingStatus.VERIFIED, FindingStatus.REJECTED):
+            finding.status = FindingStatus.DRAFT
+            finding.verified_at = None
+            finding.verified_by = None
+            finding.verification_notes = None
+
     def link_artifact(
         self,
         finding_id: int,

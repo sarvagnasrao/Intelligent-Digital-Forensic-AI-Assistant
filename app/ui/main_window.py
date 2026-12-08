@@ -365,6 +365,7 @@ class CaseShell(QWidget):
         self.overview_page.next_action_requested.connect(self.show_page_by_key)
         self.overview_page.edit_case_requested.connect(self._edit_current_case)
         self.evidence_page.examine_requested.connect(self._start_examination_for)
+        self.artifacts_page.detail_pane.add_to_finding_requested.connect(self._add_to_finding)
         self.ai_page.ai_state_changed.connect(self.header.set_ai_state)
         self.evidence_page.evidence_changed.connect(self._update_seal)
         self.entities_page.back_requested.connect(
@@ -400,6 +401,34 @@ class CaseShell(QWidget):
         starter = getattr(self.examination_page, "start_examination_for", None)
         if callable(starter):
             starter(evidence_pk)
+
+    def _add_to_finding(self, artifact_ids: list) -> None:
+        """Put files picked on the Files page onto a finding."""
+        from app.artifacts.models import Artifact
+        from app.ui import add_to_finding
+
+        service = getattr(self, "_finding_service", None)
+        case_id = getattr(self._case_context, "case_id", 0)
+        current = self.nav.get_current_user()
+        if service is None or not case_id or current is None:
+            return
+        service.session.expire_all()
+        user = service.session.get(User, current.id)
+        artifacts = [service.session.get(Artifact, key) for key in artifact_ids]
+        artifacts = [item for item in artifacts if item is not None]
+        if user is None or not artifacts:
+            return
+        dialog = add_to_finding.AddToFindingDialog(
+            service, case_id, artifacts, user, parent=self
+        )
+        if dialog.exec():
+            QMessageBox.information(
+                self,
+                "Add to finding",
+                f"Added {dialog.added} of {len(artifacts)} to the finding."
+                if dialog.added
+                else "Nothing added: already on that finding.",
+            )
 
     def search_case(self, query: str) -> None:
         """Open Files with a query and run it."""

@@ -607,14 +607,6 @@ class FindingsPage(ResponsivePage):
             details={"finding_id": finding.finding_id, **(details or {})},
         )
 
-    @staticmethod
-    def _invalidate_review(finding):
-        if finding.status in (FindingStatus.VERIFIED, FindingStatus.REJECTED):
-            finding.status = FindingStatus.DRAFT
-            finding.verified_at = None
-            finding.verified_by = None
-            finding.verification_notes = None
-
     def _on_selection_changed(self):
         indexes = self.table_view.selectionModel().selectedRows()
         if indexes and self.finding_service and self.case_context:
@@ -764,7 +756,7 @@ class FindingsPage(ResponsivePage):
         try:
             self.finding_service.update_finding(finding.id, title=data["title"], description=data["description"], updated_by=user)
             finding.conclusion = data["conclusion"]
-            self._invalidate_review(finding)
+            self.finding_service.invalidate_review(finding)
             self._audit(user, finding, "edit", {"status": finding.status.value})
             session.commit()
             self._refresh_selection(ref)
@@ -796,11 +788,8 @@ class FindingsPage(ResponsivePage):
             )
             if artifact is None:
                 raise ValueError("That artifact was not found in active evidence for this case.")
-            if any(item.id == artifact.id for item in self.finding_service.get_finding_artifacts(finding.id)):
+            if not self.finding_service.add_sources(finding.id, [artifact.id], "supports", user):
                 raise ValueError("This artifact is already linked to the finding.")
-            self.finding_service.link_artifact(finding.id, artifact.id, actor=user)
-            self._invalidate_review(finding)
-            self._audit(user, finding, "link_artifact", {"artifact_id": artifact.artifact_id})
             ref = finding.finding_id
             session.commit()
             self._refresh_selection(ref)
@@ -826,7 +815,7 @@ class FindingsPage(ResponsivePage):
         session = self.finding_service.session
         try:
             self.finding_service.unlink_artifact(finding.id, artifact.id, actor=user)
-            self._invalidate_review(finding)
+            self.finding_service.invalidate_review(finding)
             self._audit(user, finding, "unlink_artifact", {"artifact_id": artifact.artifact_id})
             ref = finding.finding_id
             session.commit()

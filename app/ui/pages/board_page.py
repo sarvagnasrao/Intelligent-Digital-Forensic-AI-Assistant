@@ -332,6 +332,8 @@ class BoardPage(ResponsivePage):
         self.step_button.hide()
         self.set_stages({})
         self._stats = {}
+        if self._map is None and self.map_stack.currentIndex() == StateStackedWidget.STATE_CONTENT:
+            self._on_map(None)
 
     def set_step(self, step: dict) -> None:
         self._step_key = step.get("key", "evidence")
@@ -423,6 +425,8 @@ class BoardPage(ResponsivePage):
         if link_map is None:
             if self._time_filter is not None:
                 message = "No identifiers in files in this time range."
+            elif not self._stats:  # counts unknown: do not guess what is missing
+                message = "No identifiers to map."
             elif not self._stats.get("evidence"):
                 message = "Add evidence to start the map."
                 key, button = "evidence", "Add evidence"

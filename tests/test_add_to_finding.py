@@ -182,3 +182,47 @@ def test_files_page_signal_opens_the_dialog_in_the_shell(qt_app, case, monkeypat
     )
     CaseShell._add_to_finding(shell, [case.first.id])
     assert opened == [(case.case.id, [case.first.id], case.user)]
+
+
+def test_a_very_long_file_name_does_not_stretch_the_dialog(qt_app, case):
+    case.first.name = "n" * 250 + ".txt"
+    dialog = dialog_for(case, [case.first], case.user)
+    dialog.adjustSize()
+    assert dialog.sizeHint().width() <= 600
+    assert dialog.minimumSizeHint().width() <= 600
+    dialog.close()
+
+
+def test_a_very_long_finding_title_does_not_stretch_the_dialog(qt_app, case):
+    case.draft.title = "t" * 250
+    case.session.commit()
+    dialog = dialog_for(case, [case.first], case.user)
+    assert dialog.minimumSizeHint().width() <= 600
+    dialog.close()
+
+
+def test_an_identifier_with_no_files_in_range_says_so(qt_app, case, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from app.artifacts.service import SearchService
+    from app.ui.main_window import CaseShell
+
+    said = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: said.append(a[2]))
+    monkeypatch.setattr(SearchService, "artifact_ids_for_identifier", lambda *a: set())
+    shell = SimpleNamespace(
+        _finding_service=case.service,
+        _case_context=SimpleNamespace(case_id=case.case.id),
+        time_filter=None,
+        _add_to_finding=lambda ids: said.append("opened"),
+    )
+    CaseShell._add_identifier_to_finding(shell, object())
+    assert said == ["No files with this identifier in the time range on screen."]
+
+
+def test_an_ampersand_in_the_account_name_is_shown(qt_app):
+    from app.ui.case_rail import CaseRail
+
+    rail = CaseRail()
+    rail.set_user("R & D")
+    assert rail.name_action.text() == "R && D"

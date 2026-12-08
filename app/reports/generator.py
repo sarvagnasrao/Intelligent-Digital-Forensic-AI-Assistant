@@ -793,7 +793,7 @@ class ReportGenerator:
                     else f"Local Ollama model '{self.config.ollama.model}' - triage only, unverified"
                 ),
             ],
-            ["Time standard", "Each time is local with its UTC offset; verify source device clocks"],
+            ["Time standard", "Local time with UTC offset; verify source device clocks"],
             [
                 "Network exposure",
                 (

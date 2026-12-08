@@ -135,7 +135,8 @@ class CaseRail(ThemedWidget, QFrame):
         name = str(name or "").strip()
         self.user_button.setText(name[:2].upper() or "?")
         self.user_button.setToolTip(name or "Account menu")
-        self.name_action.setText(name or tr("Not signed in"))
+        # A single "&" would be read as a keyboard shortcut marker.
+        self.name_action.setText(name.replace("&", "&&") or tr("Not signed in"))
 
     def restyle(self, theme: str | None = None) -> None:
         """Colours come from the application sheet; only the icons are redrawn."""

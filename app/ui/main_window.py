@@ -464,6 +464,13 @@ class CaseShell(QWidget):
         ids = search.artifact_ids_for_identifier(case_id, identifier)
         if self.time_filter is not None:
             ids &= search.artifact_ids_in_time(case_id, self.time_filter)
+        if not ids:
+            QMessageBox.information(
+                self,
+                "Add to finding",
+                "No files with this identifier in the time range on screen.",
+            )
+            return
         self._add_to_finding(sorted(ids))
 
     def _show_undated(self) -> None:

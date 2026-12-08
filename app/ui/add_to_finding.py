@@ -1,6 +1,8 @@
 """Dialog that puts files from the Files page onto a draft finding."""
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
@@ -34,9 +36,18 @@ class AddToFindingDialog(QDialog):
         layout = QVBoxLayout(self)
         count = len(artifacts)
         # File names come from evidence: never let Qt read them as markup.
-        heading = QLabel(artifacts[0].name if count == 1 else f"{count} files")
+        heading = QLabel()
         heading.setTextFormat(Qt.TextFormat.PlainText)
         heading.setWordWrap(True)
+        if count == 1:
+            name = artifacts[0].name
+            # A name with no spaces cannot wrap and would stretch the dialog.
+            heading.setText(
+                heading.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, 380)
+            )
+            heading.setToolTip(html.escape(name))
+        else:
+            heading.setText(f"{count} files")
         layout.addWidget(heading)
         self.files = QListWidget()
         self.files.addItems([artifact.name for artifact in artifacts])
@@ -46,6 +57,10 @@ class AddToFindingDialog(QDialog):
 
         form = QFormLayout()
         self.target = QComboBox()
+        self.target.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.target.setMinimumContentsLength(28)
         self.target.addItem(NEW_FINDING, None)
         for finding in service.draft_targets(case_id):
             self.target.addItem(f"{finding.finding_id}: {finding.title}", finding.id)

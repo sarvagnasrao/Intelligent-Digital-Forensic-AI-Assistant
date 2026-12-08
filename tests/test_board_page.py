@@ -497,3 +497,12 @@ def test_switching_pages_never_reads_the_overview_on_the_window_thread(
     assert shell.overview_page.step_title.text()
     nav.shutdown()
     window.deleteLater()
+
+
+def test_a_failed_overview_does_not_claim_the_case_has_no_evidence(qt_app, case):
+    linked_case(case)
+    page = board(qt_app, case)
+    page._on_overview_error("disk busy")
+    page._on_map(None)
+    assert "Add evidence" not in page.map._message.text()
+    assert not page.empty_button.isVisible()

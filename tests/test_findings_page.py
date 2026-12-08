@@ -52,14 +52,23 @@ def finding_page(qt_app, config_home, data_dir, monkeypatch):
     engine.dispose()
 
 
+def _chain_text(page, finding) -> str:
+    from PySide6.QtWidgets import QLabel
+
+    page.proof_chain.set_groups(page.finding_service.proof_chain(finding.id))
+    return "\n".join(item.text() for item in page.proof_chain.findChildren(QLabel))
+
+
 def test_detail_pane_scroll_area_carries_the_responsive_bounds(finding_page):
     from app.ui.layouts import DETAIL_PANE_MAX_WIDTH, DETAIL_PANE_MIN_WIDTH
 
     page, *_ = finding_page
 
+    # The detail takes the middle; the chain beside it is the bounded pane.
     assert page.detail_pane.minimumWidth() == DETAIL_PANE_MIN_WIDTH
     assert page.detail_scroll.minimumWidth() == DETAIL_PANE_MIN_WIDTH
-    assert page.detail_scroll.maximumWidth() == DETAIL_PANE_MAX_WIDTH
+    assert page.chain_scroll.minimumWidth() == DETAIL_PANE_MIN_WIDTH
+    assert page.chain_scroll.maximumWidth() == DETAIL_PANE_MAX_WIDTH
 
 
 def test_create_filter_and_review_uses_signed_in_user(finding_page, monkeypatch):
@@ -112,14 +121,14 @@ def test_linking_and_unlinking_artifact_returns_reviewed_finding_to_draft(findin
     page.refresh()
     page.table_view.selectRow(0)
     monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: (artifact.artifact_id, True))
-    page.detail_pane.link_btn.click()
+    page.detail_pane.link_action.trigger()
     assert finding.status == FindingStatus.DRAFT
     assert finding.verified_at is None
     assert len(page.finding_service.get_finding_artifacts(finding.id)) == 2
     page.finding_service.verify_finding(finding.id, user, "Reviewed again")
     session.commit()
     monkeypatch.setattr(QInputDialog, "getItem", lambda *args, **kwargs: (args[3][0], True))
-    page.detail_pane.unlink_btn.click()
+    page.detail_pane.unlink_action.trigger()
     assert finding.status == FindingStatus.DRAFT
     assert finding.verified_at is None
     assert len(page.finding_service.get_finding_artifacts(finding.id)) == 1
@@ -163,12 +172,11 @@ def test_source_labels_show_evidence_and_historical_state(finding_page):
     session.commit()
     page.refresh()
     page.table_view.selectRow(0)
-    assert "Evidence E-1 — disk" in page.detail_pane.artifacts_list.text()
+    assert "Evidence E-1 — disk" in _chain_text(page, finding)
     dialog = IdentityHypothesisDialog([artifact])
     assert "Evidence E-1 — disk" in dialog.artifact.itemText(0)
     artifact.evidence.removed_at = datetime.now(timezone.utc)
-    page.detail_pane.set_finding(finding, [artifact])
-    assert "Evidence E-1 — disk (removed from case)" in page.detail_pane.artifacts_list.text()
+    assert "Evidence E-1 — disk (removed from case)" in _chain_text(page, finding)
     unavailable = SimpleNamespace(artifact_id="A-missing", name="orphan", evidence=None)
     assert "Evidence unavailable" in _source_label(unavailable)
     dialog.deleteLater()
@@ -181,15 +189,13 @@ def test_explicit_device_associations_in_finding_and_identity_picker(finding_pag
     page, session, case, user, artifact, _ = finding_page
     finding = page.finding_service.create_finding(case.id, "Test", "Description", user)
     page.finding_service.link_artifact(finding.id, artifact.id, actor=user)
-    page.detail_pane.set_finding(finding, [artifact])
-    assert "No associated physical device" in page.detail_pane.artifacts_list.text()
+    assert "No associated physical device" in _chain_text(page, finding)
 
     service = DeviceService(session)
     for label in ("Laptop", "External drive"):
         device = service.create(case.id, user, label)
         service.link_evidence(case.id, device.id, artifact.evidence_id, user)
-    page.detail_pane.set_finding(finding, [artifact])
-    label = page.detail_pane.artifacts_list.text()
+    label = _chain_text(page, finding)
     assert "Investigator-associated device(s): Laptop, External drive" in label
     dialog = IdentityHypothesisDialog([artifact])
     assert "Investigator-associated device(s): Laptop, External drive" in dialog.artifact.itemText(0)

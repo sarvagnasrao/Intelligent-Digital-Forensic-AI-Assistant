@@ -106,7 +106,7 @@ def test_offscreen_case_to_finding(qt_app, tmp_path, config_home, monkeypatch):
             dialog.add_source()
             return QDialog.DialogCode.Accepted
         monkeypatch.setattr(IdentityHypothesisDialog, "exec", fill)
-        shell.findings_page.identity_btn.click()
+        shell.findings_page.detail_pane.identity_action.trigger()
         with factory() as check:
             finding = check.scalar(select(Finding).where(Finding.case_id == case_id))
             assert finding is not None and "unverified" in finding.description

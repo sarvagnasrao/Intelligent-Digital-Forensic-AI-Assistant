@@ -2,14 +2,70 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app.artifacts.models import Artifact
+from app.artifacts.service import make_snippet
 from app.auth.models import User
+from app.devices.models import DeviceEvidenceLink, PhysicalDevice
+from app.evidence.service import EvidenceService, HashState
+from app.examination.models import ExaminationJob
 from app.findings.models import Finding, FindingArtifactLink, FindingOrigin, FindingStatus
+from app.util.time import format_local_date
+
+
+@dataclass(frozen=True)
+class ProofFile:
+    db_id: int
+    artifact_id: str
+    label: str
+    snippet: str
+    sha256: str | None
+    time: datetime | None
+    relevance: str
+    time_field: str = "modified"  # which of the file's times ``time`` is
+
+
+@dataclass(frozen=True)
+class ProofGroup:
+    examination: str | None
+    evidence: str | None
+    hash_state: HashState | None
+    files: list[ProofFile] = field(default_factory=list)
+
+
+def _own_evidence(artifact):
+    """The artifact's evidence record, or None when it cannot be relied on."""
+    evidence = getattr(artifact, "evidence", None)
+    if evidence is None or getattr(evidence, "case_id", None) != getattr(artifact, "case_id", None):
+        return None
+    return evidence
+
+
+def source_provenance(artifact) -> str | None:
+    """Describe a file's evidence item without exposing database IDs."""
+    evidence = _own_evidence(artifact)
+    if evidence is None:
+        return None
+    provenance = f"Evidence {evidence.evidence_id} — {evidence.name}"
+    if evidence.removed_at is not None:
+        provenance += " (removed from case)"
+    session = object_session(evidence)
+    if session is not None:
+        devices = session.scalars(
+            select(PhysicalDevice.label)
+            .join(DeviceEvidenceLink, DeviceEvidenceLink.device_id == PhysicalDevice.id)
+            .where(DeviceEvidenceLink.evidence_id == evidence.id,
+                   PhysicalDevice.case_id == artifact.case_id)
+            .order_by(PhysicalDevice.id)
+        ).all()
+        provenance += (" | Investigator-associated device(s): " + ", ".join(devices)
+                       if devices else " | No associated physical device")
+    return provenance
 
 
 class FindingService:
@@ -367,6 +423,51 @@ class FindingService:
             self.session.flush()
             return True
         return False
+
+    def proof_chain(self, finding_id: int) -> list[ProofGroup]:
+        """A finding's files, grouped by the examination and evidence they came from."""
+        rows = self.session.execute(
+            select(Artifact, FindingArtifactLink.relevance)
+            .join(FindingArtifactLink, FindingArtifactLink.artifact_id == Artifact.id)
+            .where(FindingArtifactLink.finding_id == finding_id)
+            .order_by(Artifact.examination_job_id, Artifact.evidence_id, Artifact.id)
+        ).all()
+        evidence_service = EvidenceService(self.session)
+        states: dict[int, HashState] = {}  # checking a stored copy reads the disk
+        groups: dict[tuple, ProofGroup] = {}
+        for artifact, relevance in rows:
+            key = (artifact.examination_job_id, artifact.evidence_id)
+            if key not in groups:
+                evidence = _own_evidence(artifact)
+                if evidence is not None and evidence.id not in states:
+                    states[evidence.id] = evidence_service.hash_state(evidence)
+                groups[key] = ProofGroup(
+                    examination=self._examination_line(artifact),
+                    evidence=source_provenance(artifact),
+                    hash_state=None if evidence is None else states[evidence.id],
+                )
+            when = artifact.modified_time or artifact.created_time
+            groups[key].files.append(ProofFile(
+                db_id=artifact.id,
+                artifact_id=artifact.artifact_id,
+                label=artifact.name,
+                snippet=make_snippet(artifact.content_text, [], width=120),
+                sha256=artifact.content_hash,
+                time=when,
+                relevance=relevance,
+                time_field="modified" if artifact.modified_time else "created",
+            ))
+        return list(groups.values())
+
+    def _examination_line(self, artifact: Artifact) -> str | None:
+        job = (self.session.get(ExaminationJob, artifact.examination_job_id)
+               if artifact.examination_job_id else None)
+        if job is None or job.case_id != artifact.case_id:
+            return None
+        line = f"Examination {job.job_id}, {job.status.value}"
+        if job.completed_at:
+            line += f" {format_local_date(job.completed_at, '%d %b %Y %H:%M')}"
+        return line
 
     def get_finding_artifacts(self, finding_id: int) -> list[Artifact]:
         """Get all artifacts linked to a finding."""

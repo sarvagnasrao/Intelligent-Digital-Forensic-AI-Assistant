@@ -1053,6 +1053,11 @@ QLabel[testResult="idle"] { color: @text-muted; }
     color: @error-fg;
 }
 
+#StatusBadge[status="draft"] { background: @brass-tint; color: @brass; }
+#StatusBadge[status="under_review"] { border: 1px solid @entity; color: @entity; }
+#StatusBadge[status="verified"] { background: @success-bg; color: @success-fg; }
+#StatusBadge[status="rejected"] { background: @error-bg; color: @error-fg; }
+
 #OriginBadge {
     padding: 2px 8px;
     border-radius: 999px;
@@ -1329,6 +1334,13 @@ QFrame#Panel { background: @bg-secondary; border: 1px solid @border-default; bor
 QLabel#Headline { font-family: "Bahnschrift", "Segoe UI"; font-size: 22px; color: @text-primary; }
 QLabel#Mono { font-family: "Consolas", monospace; color: @text-value; }
 QLabel#Faint { color: @faint; }
+/* Chain of proof: the evidence card takes its tone from the hash state. */
+QFrame#ProofEvidence { background: @bg-secondary; border: 1px solid @border-default; border-radius: 10px; }
+QFrame#ProofEvidence[tone="good"] { background: @seal-bg; border-color: @seal-border; }
+QFrame#ProofEvidence[tone="bad"] { background: @error-bg; border-color: @bad; }
+QLabel#ProofState[tone="good"] { color: @good; }
+QLabel#ProofState[tone="bad"] { color: @bad; }
+QLabel#ProofMissing { color: @bad; }
 QLabel#FileTag { color: @file; }
 QLabel#EntityTag { color: @entity; }
 

@@ -1,8 +1,10 @@
 """Findings Page."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont, QStandardItem, QStandardItemModel
+import html
+
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QFont, QPainter, QPen, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -11,37 +13,40 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSplitter,
+    QStyle,
+    QStyledItemDelegate,
     QTableView,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
-from sqlalchemy import select
-from sqlalchemy.orm import object_session
 
 from app.artifacts.models import Artifact
-from app.devices.models import DeviceEvidenceLink, PhysicalDevice
 from app.findings.models import Finding, FindingOrigin, FindingStatus
+from app.findings.service import source_provenance
 from app.ui.base import (
     CaseContext,
     OriginBadge,
     ResponsivePage,
     StatusBadge,
-    fit_columns,
 )
 from app.ui.layouts import (
+    DETAIL_PANE_MAX_WIDTH,
     DETAIL_PANE_MIN_WIDTH,
     configure_detail_pane,
     configure_detail_splitter,
 )
 from app.ui.markdown import looks_like_markdown
+from app.ui.proof_chain import ProofChain
 from app.ui.theme.tokens import Color, Spacing, Typography
 from app.util.time import format_local_date
 
@@ -56,25 +61,44 @@ def _set_rich_text(editor: QTextEdit, text: str):
 
 def _source_label(artifact) -> str:
     """Describe an artifact and its evidence without exposing database IDs."""
-    evidence = getattr(artifact, "evidence", None)
-    if evidence is None or getattr(evidence, "case_id", None) != getattr(artifact, "case_id", None):
-        provenance = "Evidence unavailable"
-    else:
-        provenance = f"Evidence {evidence.evidence_id} — {evidence.name}"
-        if evidence.removed_at is not None:
-            provenance += " (removed from case)"
-        session = object_session(evidence)
-        if session is not None:
-            devices = session.scalars(
-                select(PhysicalDevice.label)
-                .join(DeviceEvidenceLink, DeviceEvidenceLink.device_id == PhysicalDevice.id)
-                .where(DeviceEvidenceLink.evidence_id == evidence.id,
-                       PhysicalDevice.case_id == artifact.case_id)
-                .order_by(PhysicalDevice.id)
-            ).all()
-            provenance += (" | Investigator-associated device(s): " + ", ".join(devices)
-                           if devices else " | No associated physical device")
+    provenance = source_provenance(artifact) or "Evidence unavailable"
     return f"{artifact.artifact_id} — {artifact.name} | {provenance}"
+
+
+def _status_words(status: FindingStatus) -> str:
+    return status.value.replace("_", " ").capitalize()
+
+
+_STATUS_COLOUR = {"draft": "BRASS", "under_review": "ENTITY",
+                  "verified": "SUCCESS", "rejected": "ERROR"}
+
+
+class _FindingCard(QStyledItemDelegate):
+    """One row of the list: reference and status above the title."""
+
+    def paint(self, painter, option, index):
+        row = index.siblingAtColumn
+        status = row(2).data(Qt.ItemDataRole.UserRole)
+        chosen = bool(option.state & QStyle.StateFlag.State_Selected)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        box = QRectF(option.rect).adjusted(1, 4, -1, -4)
+        painter.setPen(QPen(Color.BRASS if chosen else Color.BORDER_DEFAULT, 1))
+        painter.setBrush(Color.BG_SECONDARY)
+        painter.drawRoundedRect(box, 10, 10)
+        inner = box.adjusted(14, 9, -14, -9)
+        painter.setFont(option.font)
+        painter.setPen(Color.TEXT_SECONDARY)
+        painter.drawText(inner, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
+                         row(0).data())
+        painter.setPen(getattr(Color, _STATUS_COLOUR.get(status, "BRASS")))
+        painter.drawText(inner, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight,
+                         f"● {row(2).data()}")
+        painter.setPen(Color.TEXT_PRIMARY)
+        title = painter.fontMetrics().elidedText(
+            row(1).data(), Qt.TextElideMode.ElideRight, int(inner.width()))
+        painter.drawText(inner, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft, title)
+        painter.restore()
 
 
 class FindingTableModel(QStandardItemModel):
@@ -90,7 +114,7 @@ class FindingTableModel(QStandardItemModel):
             row = [
                 QStandardItem(f.finding_id),
                 QStandardItem(f.title),
-                QStandardItem(f.status.value.replace("_", " ").title()),
+                QStandardItem(_status_words(f.status)),
                 QStandardItem(f.origin.value.replace("_", " ").title()),
                 QStandardItem(f.created_by.full_name if f.created_by else "Unknown"),
                 QStandardItem(format_local_date(f.created_at) if f.created_at else ""),
@@ -98,15 +122,11 @@ class FindingTableModel(QStandardItemModel):
             ]
             for item in row:
                 item.setEditable(False)
-                item.setToolTip(item.text())
-            # Color status
-            status_item = row[2]
-            if f.status == FindingStatus.VERIFIED:
-                status_item.setForeground(Color.SUCCESS)
-            elif f.status == FindingStatus.REJECTED:
-                status_item.setForeground(Color.ERROR)
-            elif f.status == FindingStatus.UNDER_REVIEW:
-                status_item.setForeground(Color.WARNING)
+                # A title may hold markup quoted from evidence; show it literally.
+                item.setToolTip(f"<p>{html.escape(item.text())}</p>")
+            row[2].setData(f.status.value, Qt.ItemDataRole.UserRole)
+            row[1].setData(f"{f.finding_id}, {_status_words(f.status)}: {f.title}",
+                           Qt.ItemDataRole.AccessibleTextRole)
             self.appendRow(row)
 
 
@@ -117,6 +137,8 @@ class FindingDetailPane(QFrame):
     edit_requested = Signal()
     link_requested = Signal()
     unlink_requested = Signal()
+    identity_requested = Signal()
+    ai_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -151,8 +173,8 @@ class FindingDetailPane(QFrame):
 
         self.desc_text = QTextEdit()
         self.desc_text.setReadOnly(True)
-        self.desc_text.setMaximumHeight(150)
-        layout.addWidget(self.desc_text)
+        self.desc_text.setMinimumHeight(90)
+        layout.addWidget(self.desc_text, 1)
 
         # Conclusion
         conc_label = QLabel("Conclusion:")
@@ -185,18 +207,6 @@ class FindingDetailPane(QFrame):
 
         layout.addWidget(self.ai_frame)
 
-        # Supporting artifacts
-        art_label = QLabel("Supporting Artifacts:")
-        art_label.setFont(QFont(Typography.FONT_FAMILY, Typography.BODY_SM[0], QFont.Weight.Bold))
-        layout.addWidget(art_label)
-
-        self.artifacts_list = QLabel("—")
-        self.artifacts_list.setTextFormat(Qt.TextFormat.PlainText)
-        self.artifacts_list.setWordWrap(True)
-        self.artifacts_list.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.artifacts_list.setStyleSheet(f"color: {Color.TEXT_SECONDARY.name()};")
-        layout.addWidget(self.artifacts_list)
-
         self.review_note = QLabel("")
         self.review_note.setTextFormat(Qt.TextFormat.PlainText)
         self.review_note.setWordWrap(True)
@@ -205,52 +215,71 @@ class FindingDetailPane(QFrame):
 
         layout.addStretch()
 
-        # Action buttons
-        self.verify_btn = QPushButton("Mark Verified")
-        self.verify_btn.clicked.connect(self._on_verify)
-        layout.addWidget(self.verify_btn)
+        # Actions: the review steps as buttons, source changes under More.
+        def button(label: str, signal) -> QPushButton:
+            made = QPushButton(label)
+            made.clicked.connect(lambda _=False: signal.emit())
+            return made
 
-        self.reject_btn = QPushButton("Reject")
-        self.reject_btn.setProperty("secondary", True)
-        self.reject_btn.clicked.connect(self._on_reject)
-        layout.addWidget(self.reject_btn)
-
-        self.review_btn = QPushButton("Mark under review")
-        self.review_btn.setProperty("secondary", True)
-        self.review_btn.clicked.connect(self.review_requested.emit)
-        layout.addWidget(self.review_btn)
-        self.edit_btn = QPushButton("Edit finding")
-        self.edit_btn.setProperty("secondary", True)
+        self.review_btn = button("Mark under review", self.review_requested)
+        self.verify_btn = button("Mark verified", self.verify_requested)
+        self.edit_btn = button("Edit", self.edit_requested)
         self.edit_btn.setToolTip("Editing a verified or rejected finding returns it to draft.")
-        self.edit_btn.clicked.connect(self.edit_requested.emit)
-        layout.addWidget(self.edit_btn)
-        link_row = QHBoxLayout()
-        self.link_btn = QPushButton("Link artifact")
-        self.link_btn.setToolTip("Changing linked artifacts returns a reviewed finding to draft.")
-        self.link_btn.setProperty("secondary", True)
-        self.link_btn.clicked.connect(self.link_requested.emit)
-        link_row.addWidget(self.link_btn)
-        self.unlink_btn = QPushButton("Unlink artifact")
-        self.unlink_btn.setToolTip("Changing linked artifacts returns a reviewed finding to draft.")
-        self.unlink_btn.setProperty("secondary", True)
-        self.unlink_btn.clicked.connect(self.unlink_requested.emit)
-        link_row.addWidget(self.unlink_btn)
-        layout.addLayout(link_row)
+        self.reject_btn = button("Reject", self.reject_requested)
+        self.reject_btn.setProperty("dangerOutline", True)
+
+        self.more_btn = QPushButton("More")
+        menu = QMenu(self.more_btn)
+        menu.setToolTipsVisible(True)
+
+        def action(label: str, signal):
+            made = menu.addAction(label)
+            made.triggered.connect(lambda _=False: signal.emit())
+            return made
+
+        self.link_action = action("Link file…", self.link_requested)
+        self.unlink_action = action("Remove source…", self.unlink_requested)
+        for item in (self.link_action, self.unlink_action):
+            item.setToolTip("Changing linked files returns a reviewed finding to draft.")
+        menu.addSeparator()
+        self.identity_action = action("New identity hypothesis…", self.identity_requested)
+        self.ai_action = action("AI suggestions", self.ai_requested)
+        self.more_btn.setMenu(menu)
+
+        # The page pins this below the scrolling text, so it never leaves view.
+        self.actions = QWidget()
+        rows = QVBoxLayout(self.actions)
+        rows.setContentsMargins(Spacing.MD, 0, Spacing.MD, 0)
+        for pair in ((self.review_btn, self.verify_btn), (self.edit_btn, self.more_btn)):
+            row = QHBoxLayout()
+            for item in pair:
+                row.addWidget(item)
+            row.addStretch()
+            rows.addLayout(row)
+        row.addWidget(self.reject_btn)
         self.set_finding(None)
 
-    def set_finding(self, finding: Finding | None, artifacts: list[Artifact] = None):
+    def set_finding(
+        self, finding: Finding | None, artifacts: list[Artifact] | None = None
+    ):
         # A placeholder is not itself a draft or investigator-authored finding.
         self.status_badge.setVisible(finding is not None)
         self.origin_badge.setVisible(finding is not None)
-        for button in (self.verify_btn, self.reject_btn, self.review_btn,
-                       self.edit_btn, self.link_btn, self.unlink_btn):
-            button.setEnabled(finding is not None)
+        for control in (self.verify_btn, self.reject_btn, self.review_btn,
+                        self.edit_btn, self.link_action, self.unlink_action):
+            control.setEnabled(finding is not None)
+        # The filled button is the next review step.
+        status = finding.status if finding else None
+        for control, wanted in ((self.review_btn, FindingStatus.DRAFT),
+                                (self.verify_btn, FindingStatus.UNDER_REVIEW)):
+            control.setProperty("primary", status == wanted)
+            control.style().unpolish(control)
+            control.style().polish(control)
         if not finding:
             self.title.setText("Select finding to view details")
             self.desc_text.clear()
             self.conc_text.clear()
             self.ai_frame.setVisible(False)
-            self.artifacts_list.setText("—")
             self.review_note.clear()
             self.status_badge.setText("Draft")
             self.status_badge.setProperty("status", "draft")
@@ -261,7 +290,7 @@ class FindingDetailPane(QFrame):
         self.title.setText(finding.title)
         _set_rich_text(self.desc_text, finding.description)
         _set_rich_text(self.conc_text, finding.conclusion or "—")
-        self.status_badge.setText(finding.status.value.replace("_", " ").title())
+        self.status_badge.setText(_status_words(finding.status))
         self.status_badge.setProperty("status", finding.status.value)
         self.origin_badge.setText("Investigator" if finding.origin == FindingOrigin.INVESTIGATOR else "AI Suggested")
         self.origin_badge.setProperty("origin", finding.origin.value)
@@ -279,7 +308,7 @@ class FindingDetailPane(QFrame):
         self.verify_btn.setEnabled(finding.status != FindingStatus.VERIFIED)
         self.reject_btn.setEnabled(finding.status != FindingStatus.REJECTED)
         self.review_btn.setEnabled(finding.status != FindingStatus.UNDER_REVIEW)
-        self.unlink_btn.setEnabled(bool(artifacts))
+        self.unlink_action.setEnabled(bool(artifacts))
 
         # AI fields
         if finding.origin == FindingOrigin.AI_SUGGESTED:
@@ -288,18 +317,6 @@ class FindingDetailPane(QFrame):
             _set_rich_text(self.ai_answer, finding.ai_answer or "—")
         else:
             self.ai_frame.setVisible(False)
-
-        # Artifacts
-        if artifacts:
-            self.artifacts_list.setText("\n".join(_source_label(a) for a in artifacts))
-        else:
-            self.artifacts_list.setText("—")
-
-    def _on_verify(self):
-        self.verify_requested.emit()
-
-    def _on_reject(self):
-        self.reject_requested.emit()
 
 
 class NewFindingDialog(QDialog):
@@ -463,86 +480,118 @@ class FindingsPage(ResponsivePage):
         
 
     def _setup_layout(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(Spacing.LG, Spacing.LG, Spacing.LG, Spacing.LG)
-        layout.setSpacing(Spacing.LG)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(Spacing.MD, Spacing.MD, Spacing.MD, Spacing.MD)
 
-        # Header
+        # The list, with New finding and both filters above it
+        listing = QWidget()
+        column = QVBoxLayout(listing)
+        column.setContentsMargins(0, 0, 0, 0)
         header_row = QHBoxLayout()
         title = QLabel("Findings")
-        title.setProperty("pageTitle", True)
-        title.setFont(QFont(Typography.FONT_FAMILY, Typography.HEADING_LG[0], Typography.HEADING_LG[1]))
+        title.setObjectName("Headline")
         header_row.addWidget(title)
         header_row.addStretch()
-
-        self.new_btn = QPushButton("New Finding")
+        self.new_btn = QPushButton("New finding")
         self.new_btn.clicked.connect(self._on_new_finding)
         header_row.addWidget(self.new_btn)
+        column.addLayout(header_row)
 
-        self.identity_btn = QPushButton("New identity hypothesis")
-        self.identity_btn.clicked.connect(self._on_new_identity)
-        header_row.addWidget(self.identity_btn)
-
-        self.ai_suggest_btn = QPushButton("Show AI suggestions")
-        self.ai_suggest_btn.setProperty("secondary", True)
-        self.ai_suggest_btn.clicked.connect(self._on_ai_suggested)
-        header_row.addWidget(self.ai_suggest_btn)
-
-        layout.addLayout(header_row)
-
-        # Filters
         filter_row = QHBoxLayout()
         self.status_filter = QComboBox()
+        self.status_filter.setAccessibleName("Filter by status")
         self.status_filter.addItem("All statuses", "")
         for status in FindingStatus:
-            self.status_filter.addItem(status.value.replace("_", " ").title(), status.value)
-        self.status_filter.currentTextChanged.connect(self._apply_filters)
-        filter_row.addWidget(QLabel("Status:"))
-        filter_row.addWidget(self.status_filter)
-
+            self.status_filter.addItem(_status_words(status), status.value)
         self.origin_filter = QComboBox()
+        self.origin_filter.setAccessibleName("Filter by origin")
         self.origin_filter.addItem("All origins", "")
-        for origin in FindingOrigin:
-            self.origin_filter.addItem(origin.value.replace("_", " ").title(), origin.value)
-        self.origin_filter.currentTextChanged.connect(self._apply_filters)
-        filter_row.addWidget(QLabel("Origin:"))
-        filter_row.addWidget(self.origin_filter)
+        for origin, words in ((FindingOrigin.INVESTIGATOR, "Investigator"),
+                              (FindingOrigin.AI_SUGGESTED, "AI suggested")):
+            self.origin_filter.addItem(words, origin.value)
+        for combo in (self.status_filter, self.origin_filter):
+            combo.currentTextChanged.connect(self._apply_filters)
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(8)
+            filter_row.addWidget(combo, 1)
+        column.addLayout(filter_row)
 
-        filter_row.addStretch()
-        layout.addLayout(filter_row)
-
-        # Splitter
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-
-        # Table
         self.table_view = QTableView()
         self.table_model = FindingTableModel(self.table_view)
         self.table_view.setModel(self.table_model)
         self.table_view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table_view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table_view.setAlternatingRowColors(True)
+        self.table_view.setAccessibleName("Findings")
+        self.table_view.setShowGrid(False)
+        self.table_view.setFrameShape(QFrame.Shape.NoFrame)
+        self.table_view.setItemDelegate(_FindingCard(self.table_view))
         self.table_view.verticalHeader().setVisible(False)
-        self.table_view.horizontalHeader().setStretchLastSection(True)
+        self.table_view.verticalHeader().setDefaultSectionSize(72)
+        header = self.table_view.horizontalHeader()
+        header.setVisible(False)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for index in range(self.table_model.columnCount()):
+            self.table_view.setColumnHidden(index, index != 1)
         self.table_view.selectionModel().selectionChanged.connect(self._on_selection_changed)
-        splitter.addWidget(self.table_view)
+        column.addWidget(self.table_view, 1)
+        listing.setMinimumWidth(230)
+        listing.setMaximumWidth(340)
 
-        # Detail pane
+        # Detail
         self.detail_pane = FindingDetailPane()
-        self.detail_pane.verify_requested.connect(lambda: self._review_finding(FindingStatus.VERIFIED))
-        self.detail_pane.reject_requested.connect(lambda: self._review_finding(FindingStatus.REJECTED))
-        self.detail_pane.review_requested.connect(lambda: self._review_finding(FindingStatus.UNDER_REVIEW))
-        self.detail_pane.edit_requested.connect(self._on_edit_finding)
-        self.detail_pane.link_requested.connect(self._on_link_artifact)
-        self.detail_pane.unlink_requested.connect(self._on_unlink_artifact)
+        pane = self.detail_pane
+        pane.verify_requested.connect(lambda: self._review_finding(FindingStatus.VERIFIED))
+        pane.reject_requested.connect(lambda: self._review_finding(FindingStatus.REJECTED))
+        pane.review_requested.connect(lambda: self._review_finding(FindingStatus.UNDER_REVIEW))
+        pane.edit_requested.connect(self._on_edit_finding)
+        pane.link_requested.connect(self._on_link_artifact)
+        pane.unlink_requested.connect(lambda: self._on_unlink_artifact())
+        pane.identity_requested.connect(self._on_new_identity)
+        pane.ai_requested.connect(self._on_ai_suggested)
         self.detail_scroll = QScrollArea()
         self.detail_scroll.setWidgetResizable(True)
         self.detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.detail_scroll.setWidget(self.detail_pane)
-        configure_detail_pane(self.detail_scroll)
-        splitter.addWidget(self.detail_scroll)
+        self.detail_scroll.setMinimumWidth(DETAIL_PANE_MIN_WIDTH)
 
-        configure_detail_splitter(splitter, preferred_detail_width=380)
-        layout.addWidget(splitter, 1)
+        # Chain of proof
+        self.proof_chain = ProofChain()
+        self.proof_chain.open_requested.connect(self._on_open_file)
+        self.proof_chain.unlink_requested.connect(self._on_unlink_artifact)
+        self.chain_scroll = QScrollArea()
+        self.chain_scroll.setWidgetResizable(True)
+        self.chain_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.chain_scroll.setWidget(self.proof_chain)
+        configure_detail_pane(self.chain_scroll)
+
+        self.proof_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.detail_column = QWidget()
+        stack = QVBoxLayout(self.detail_column)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.addWidget(self.detail_scroll, 1)
+        stack.addWidget(pane.actions)
+        self.proof_splitter.addWidget(self.detail_column)
+        self.proof_splitter.addWidget(self.chain_scroll)
+        configure_detail_splitter(self.proof_splitter, preferred_detail_width=380)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.addWidget(listing)
+        splitter.addWidget(self.proof_splitter)
+        splitter.setStretchFactor(1, 1)
+        layout.addWidget(splitter)
+
+    def resizeEvent(self, event):  # noqa: N802 - Qt override
+        narrow = event.size().width() < 1100
+        wanted = Qt.Orientation.Vertical if narrow else Qt.Orientation.Horizontal
+        if self.proof_splitter.orientation() != wanted:
+            self.proof_splitter.setOrientation(wanted)
+        # Stacked, the splitter would otherwise leave the text a few lines.
+        self.detail_column.setMinimumHeight(300 if narrow else 0)
+        # Stacked, the chain takes the column's width; beside, it keeps pane bounds.
+        self.chain_scroll.setMaximumWidth(16777215 if narrow else DETAIL_PANE_MAX_WIDTH)
+        super().resizeEvent(event)
 
     def set_case_context(self, context: CaseContext):
         self.case_context = context
@@ -574,9 +623,7 @@ class FindingsPage(ResponsivePage):
                 origin=FindingOrigin(origin_text) if origin_text else None,
             )
             self.table_model.populate(findings)
-            fit_columns(self.table_view)
-            self.detail_pane.set_finding(None)
-            self._set_shown_sources(set())
+            self._show(None)
         except Exception as exc:
             QMessageBox.warning(self, "Could not load findings", str(exc))
 
@@ -616,12 +663,26 @@ class FindingsPage(ResponsivePage):
         if indexes and self.finding_service and self.case_context:
             finding = self._selected_finding()
             if finding:
-                artifacts = self.finding_service.get_finding_artifacts(finding.id)
-                self.detail_pane.set_finding(finding, artifacts)
-                self._set_shown_sources({artifact.id for artifact in artifacts})
+                self._show(finding)
                 return
-        self.detail_pane.set_finding(None)
-        self._set_shown_sources(set())
+        self._show(None)
+
+    def _show(self, finding) -> None:
+        """Fill the detail and the chain for one finding, or empty both."""
+        if finding is None:
+            self.detail_pane.set_finding(None)
+            self.proof_chain.set_groups(None)
+            self._set_shown_sources(set())
+            return
+        artifacts = self.finding_service.get_finding_artifacts(finding.id)
+        self.detail_pane.set_finding(finding, artifacts)
+        self.proof_chain.set_groups(self.finding_service.proof_chain(finding.id))
+        self._set_shown_sources({artifact.id for artifact in artifacts})
+
+    def _on_open_file(self, db_id: int) -> None:
+        opener = getattr(self.nav, "open_artifact", None)
+        if callable(opener):
+            opener(db_id)
 
     def _set_shown_sources(self, ids: set[int]) -> None:
         self.shown_source_ids = ids
@@ -807,7 +868,7 @@ class FindingsPage(ResponsivePage):
             session.rollback()
             QMessageBox.warning(self, "Could not link artifact", str(exc))
 
-    def _on_unlink_artifact(self):
+    def _on_unlink_artifact(self, db_id: int | None = None):
         finding = self._selected_finding()
         if finding is None:
             return
@@ -817,11 +878,24 @@ class FindingsPage(ResponsivePage):
         artifacts = self.finding_service.get_finding_artifacts(finding.id)
         if not artifacts:
             return
-        labels = [_source_label(item) for item in artifacts]
-        choice, accepted = QInputDialog.getItem(self, "Unlink artifact", "Artifact:", labels, 0, False)
-        if not accepted or choice not in labels:
-            return
-        artifact = artifacts[labels.index(choice)]
+        if db_id is None:
+            labels = [_source_label(item) for item in artifacts]
+            choice, accepted = QInputDialog.getItem(
+                self, "Unlink artifact", "Artifact:", labels, 0, False)
+            if not accepted or choice not in labels:
+                return
+            artifact = artifacts[labels.index(choice)]
+        else:
+            artifact = next((item for item in artifacts if item.id == db_id), None)
+            if artifact is None:
+                return
+            answer = QMessageBox.question(
+                self, "Unlink artifact",
+                f"Unlink {artifact.artifact_id} from {finding.finding_id}? "
+                "A reviewed finding returns to draft.",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         session = self.finding_service.session
         try:
             self.finding_service.unlink_artifact(finding.id, artifact.id, actor=user)

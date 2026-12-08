@@ -77,7 +77,7 @@ def test_identity_creation_and_review(qt_app, monkeypatch):
             return QDialog.DialogCode.Accepted
 
         monkeypatch.setattr(IdentityHypothesisDialog, "exec", fill)
-        page.identity_btn.click()
+        page.detail_pane.identity_action.trigger()
         finding = session.scalar(select(Finding))
         assert finding.status == FindingStatus.DRAFT
         assert "Another person uses it" in finding.description
@@ -97,7 +97,7 @@ def test_identity_creation_and_review(qt_app, monkeypatch):
         warnings = []
         monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
         monkeypatch.setattr(QInputDialog, "getItem", lambda *args, **kwargs: (args[3][0], True))
-        page.detail_pane.unlink_btn.click()
+        page.detail_pane.unlink_action.trigger()
         assert warnings and "cannot be changed" in warnings[-1]
         assert len(service_links := FindingService(session).get_finding_artifacts(finding.id)) == 2
         monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *args, **kwargs: ("Insufficient", True))

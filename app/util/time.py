@@ -81,3 +81,11 @@ def format_local_date(dt: datetime | None, fmt: str = "%Y-%m-%d %H:%M") -> str:
     if local is None:
         return ""
     return local.strftime(fmt)
+
+
+def format_with_offset(dt: datetime | None) -> str:
+    """Local date and time followed by its UTC offset, for printed documents."""
+    local = to_local(dt)
+    if local is None:
+        return ""
+    return f"{local:%Y-%m-%d %H:%M} UTC{local.isoformat()[-6:]}"

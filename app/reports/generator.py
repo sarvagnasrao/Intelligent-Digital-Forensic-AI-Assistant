@@ -46,7 +46,7 @@ from app.reports.templates import (
     get_default_template,
     render_text,
 )
-from app.util.time import format_local_date
+from app.util.time import format_with_offset
 
 if TYPE_CHECKING:
     from app.artifacts.models import Artifact
@@ -763,8 +763,8 @@ class ReportGenerator:
             ["Case status", print_status],
             ["Priority", str(case.priority or "").capitalize()],
             ["Assigned investigator", case.assignee.full_name if case.assignee else "Unassigned"],
-            ["Case created", format_local_date(case.created_at) if case.created_at else "-"],
-            ["Last updated", format_local_date(case.updated_at) if case.updated_at else "-"],
+            ["Case created", format_with_offset(case.created_at) if case.created_at else "-"],
+            ["Last updated", format_with_offset(case.updated_at) if case.updated_at else "-"],
             ["Evidence items", context["evidence_count"]],
             ["Examination jobs", context["examination_count"]],
             ["Extracted artifacts", context["artifact_count"]],
@@ -793,7 +793,7 @@ class ReportGenerator:
                     else f"Local Ollama model '{self.config.ollama.model}' - triage only, unverified"
                 ),
             ],
-            ["Time standard", "Review displayed timestamps and source time zones"],
+            ["Time standard", "Each time is local with its UTC offset; verify source device clocks"],
             [
                 "Network exposure",
                 (
@@ -836,7 +836,7 @@ class ReportGenerator:
                 ["Size", self._format_size(ev.size_bytes)],
                 ["MIME type", ev.mime_type or "Unknown"],
                 ["Status", ev.status.value.replace("_", " ").title()],
-                ["Registered", format_local_date(ev.registered_at) if ev.registered_at else "-"],
+                ["Registered", format_with_offset(ev.registered_at) if ev.registered_at else "-"],
                 ["Registered by", ev.registered_by.full_name if ev.registered_by else "-"],
             ]
             if ev.hashes:
@@ -875,8 +875,8 @@ class ReportGenerator:
                 ["Evidence", job.evidence.name if job.evidence else f"ID:{job.evidence_id}"],
                 ["Status", job.status.value.title()],
                 ["Progress", f"{job.progress_percent}%"],
-                ["Started", format_local_date(job.started_at) if job.started_at else "-"],
-                ["Completed", format_local_date(job.completed_at) if job.completed_at else "-"],
+                ["Started", format_with_offset(job.started_at) if job.started_at else "-"],
+                ["Completed", format_with_offset(job.completed_at) if job.completed_at else "-"],
                 ["Created by", job.created_by.full_name if job.created_by else "-"],
             ]
             if job.error_message:
@@ -934,7 +934,7 @@ class ReportGenerator:
                 artifact.name,
                 f"{self._artifact_evidence_label(artifact)}\n{artifact.source_path or 'N/A'}",
                 self._format_size(artifact.source_size or 0),
-                format_local_date(artifact.created_time) if artifact.created_time else "-",
+                format_with_offset(artifact.created_time) if artifact.created_time else "-",
                 "Yes" if artifact.index_status.value == "indexed" else "No",
             ]
             rows.append([Paragraph(_rich(value), self.styles["SmallCell"]) for value in values])
@@ -1028,12 +1028,12 @@ class ReportGenerator:
             f"Status: {finding.status.value.replace('_', ' ').title()}",
             f"Origin: {finding.origin.value.replace('_', ' ').title()}",
             f"Created by: {finding.created_by.full_name if finding.created_by else 'Unknown'}"
-            f" on {format_local_date(finding.created_at) if finding.created_at else '-'}",
+            f" on {format_with_offset(finding.created_at) if finding.created_at else '-'}",
         ]
         if finding.verified_at:
             meta.append(
                 f"Verified by: {finding.verified_by.full_name if finding.verified_by else '-'}"
-                f" on {format_local_date(finding.verified_at)}"
+                f" on {format_with_offset(finding.verified_at)}"
             )
         story.append(Paragraph(_rich(" | ".join(meta)), self.styles["FindingMeta"]))
 
@@ -1205,7 +1205,7 @@ class ReportGenerator:
                 if event.target_type and event.target_id else "-"
             )
             rows.append([
-                Paragraph(_rich(format_local_date(event.timestamp) if event.timestamp else "-"), self.styles["TableCell"]),
+                Paragraph(_rich(format_with_offset(event.timestamp) if event.timestamp else "-"), self.styles["TableCell"]),
                 Paragraph(_rich(event.event_type), self.styles["TableCell"]),
                 Paragraph(_rich(event.action[:80]), self.styles["TableCell"]),
                 Paragraph(_rich(event.result), self.styles["TableCell"]),

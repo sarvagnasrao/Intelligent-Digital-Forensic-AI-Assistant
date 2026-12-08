@@ -143,3 +143,15 @@ def test_case_list_export_is_safe_zoned_and_audited(case_page, tmp_path, monkeyp
     assert row["Title"] == "'+HYPERLINK(1)"
     assert "UTC+05:30" in row["Created"]
     assert [e.action for e in _export_events(session, case.id)] == ["export_case_list"]
+
+
+def test_report_timestamps_carry_their_utc_offset(config_home):
+    from app.reports.generator import ReportGenerator
+
+    event = SimpleNamespace(
+        timestamp=datetime(2026, 1, 1), event_type="export", action="export_case",
+        result="success", target_type=None, target_id=None, user=None,
+    )
+    story = ReportGenerator()._build_audit_section([event])
+    table = next(item for item in story if hasattr(item, "_cellvalues"))
+    assert table._cellvalues[1][0].getPlainText() == "2026-01-01 05:30 UTC+05:30"

@@ -55,6 +55,41 @@ def extraction_coverage(rows: list[dict]) -> dict[str, int]:
     return counts
 
 
+def _artifact_location(metadata_json: str | None) -> tuple:
+    """``(partition_offset, deleted, inode)`` as recorded on an artifact row."""
+    try:
+        metadata = json.loads(metadata_json or "{}")
+        deleted = metadata.get("deleted")
+        return metadata.get("partition_offset"), deleted, metadata.get("inode")
+    except (TypeError, ValueError, AttributeError):
+        return None, None, None
+
+
+def _matching_artifact(candidates: list, metadata_json: str):
+    """Pick the stored row describing the same file as an incoming one.
+
+    A path alone is not an identity: partitions repeat paths, and a deleted
+    entry can share its path with a live file or another deleted one.
+    """
+    partition, deleted, inode = _artifact_location(metadata_json)
+    deleted = bool(deleted)
+    for row in reversed(candidates):
+        old_partition, old_deleted, old_inode = _artifact_location(row.metadata_json)
+        if (
+            old_partition == partition
+            and bool(old_deleted) == deleted
+            and (not deleted or old_inode == inode)
+        ):
+            return row
+    # Rows from earlier builds may not record a partition. Trust the path only
+    # when nothing else could be meant.
+    if len(candidates) == 1:
+        old_partition, old_deleted, _ = _artifact_location(candidates[0].metadata_json)
+        if old_partition is None and (old_deleted is None or bool(old_deleted) == deleted):
+            return candidates[0]
+    return None
+
+
 class ExaminationService:
     """Service for managing examination jobs and communicating with the forensic worker."""
 
@@ -518,8 +553,8 @@ class ExaminationService:
 
         Every re-examination used to insert a second copy of every file, so the
         artifact list and every search result doubled. A row is now matched by
-        its source path inside the evidence and updated in place; only paths
-        that were not there before get a new artifact id.
+        where the file lives (partition, path, and for deleted entries the
+        inode) and updated in place; anything else gets a new artifact id.
         """
         from sqlalchemy import delete
 
@@ -562,7 +597,9 @@ class ExaminationService:
             existing_rows = self.session.execute(
                 select(Artifact).where(Artifact.evidence_id == evidence_id)
             ).scalars()
-            by_path.update((row.source_path, row) for row in existing_rows if row.source_path)
+            for row in existing_rows:
+                if row.source_path:
+                    by_path.setdefault(row.source_path, []).append(row)
         else:
             # Execute even for an empty path list, retaining query/autoflush
             # behavior of the original scan.
@@ -572,9 +609,9 @@ class ExaminationService:
                     Artifact.source_path.in_(paths),
                 ).order_by(Artifact.id)
             ).scalars()
-            # The original evidence scan retained the last row for duplicate
-            # paths. Preserve that behavior rather than assuming uniqueness.
-            by_path.update((row.source_path, row) for row in existing_rows)
+            # Several rows may share a path (other partitions, deleted copies).
+            for row in existing_rows:
+                by_path.setdefault(row.source_path, []).append(row)
 
         total_artifacts = len(artifacts_data)
         for item_number, art_data in enumerate(artifacts_data, start=1):
@@ -624,7 +661,7 @@ class ExaminationService:
                 }
 
                 path = art_data.get("path")
-                previous = by_path.get(path)
+                previous = _matching_artifact(by_path.get(path, []), values["metadata_json"])
                 if previous is not None:
                     text_changed = previous.content_text != values["content_text"]
                     content_changed = (previous.content_hash or None) != (
@@ -678,7 +715,7 @@ class ExaminationService:
                         artifact, values["content_text"], case_id,
                         self.config.embeddings.chunk_size,
                     )
-                    by_path[path] = artifact
+                    by_path.setdefault(path, []).append(artifact)
                     stats["created"] += 1
 
             except Exception as e:

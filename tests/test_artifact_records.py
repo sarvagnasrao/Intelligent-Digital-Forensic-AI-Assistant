@@ -276,8 +276,10 @@ def test_targeted_lookup_preserves_duplicate_and_pathless_behavior(session, reco
         ]}))
     rows = session.execute(select(Artifact).order_by(Artifact.id)).scalars().all()
     assert stats == {"created": 2, "updated": 3}
-    assert [row.name for row in rows] == ["first", "updated", "old null", "same null", "same empty"]
-    assert rows[1].examination_job_id == 2
+    # "first" records the same partition as the incoming file; "second" records
+    # nothing, so it is left alone rather than overwritten by path.
+    assert [row.name for row in rows] == ["updated", "second", "old null", "same null", "same empty"]
+    assert rows[0].examination_job_id == 2
 
 
 def test_targeted_lookup_large_batch_and_rollback(session, records):

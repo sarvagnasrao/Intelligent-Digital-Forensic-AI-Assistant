@@ -7,7 +7,7 @@ from app.ui.pages.global_audit_page import GlobalAuditPage
 from app.ui.pages.tools_page import ToolsPage
 from app.ui.pages.settings_page import SettingsPage
 from app.ui.pages.user_management_page import UserManagementPage
-from app.ui.pages.overview_page import OverviewPage
+from app.ui.pages.board_page import BoardPage
 from app.ui.pages.evidence_page import EvidencePage
 from app.ui.pages.examination_page import ExaminationPage
 from app.ui.pages.artifacts_search_page import ArtifactsSearchPage
@@ -23,7 +23,7 @@ __all__ = [
     "ToolsPage",
     "SettingsPage",
     "UserManagementPage",
-    "OverviewPage",
+    "BoardPage",
     "EvidencePage",
     "ExaminationPage",
     "ArtifactsSearchPage",

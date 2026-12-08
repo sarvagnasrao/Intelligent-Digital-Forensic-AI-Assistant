@@ -416,6 +416,11 @@ class SearchService:
             Entity.normalized_value == identifier.normalized_value,
         )
 
+    def artifact_ids_in_time(self, case_id: int, time_filter: TimeFilter) -> set[int]:
+        """Files of the case that fall in a time range."""
+        stmt = select(Artifact.id).where(Artifact.case_id == case_id)
+        return set(self.session.scalars(self._in_time(stmt, time_filter)))
+
     def artifact_ids_for_identifier(
         self, case_id: int, identifier: IdentifierFilter
     ) -> set[int]:

@@ -1,28 +1,6 @@
 """Visual state regressions that affect investigation workflows."""
 from __future__ import annotations
 
-from app.ui.theme.manager import ThemeManager
-from app.ui.theme.tokens import Color
-
-
-def test_workflow_status_follows_live_theme_switch(qt_app):
-    from app.ui.pages.overview_page import WorkflowCard
-
-    manager = ThemeManager()
-    original = manager.mode
-    card = WorkflowCard("Examination", "examination")
-    try:
-        manager.set_mode("dark")
-        card.set_state("not_started", "0/1", "Awaiting examination")
-        dark_style = card.status_label.styleSheet()
-        manager.set_mode("light")
-        assert Color.TEXT_SECONDARY.name() in card.status_label.styleSheet()
-        assert card.status_label.styleSheet() != dark_style
-        assert card.value_label.text() == "0/1"
-    finally:
-        card.deleteLater()
-        manager.set_mode(original)
-
 
 def test_artifact_actions_only_appear_with_a_selected_record(qt_app):
     from app.artifacts.models import Artifact, ArtifactType, IndexStatus

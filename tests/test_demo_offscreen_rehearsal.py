@@ -80,6 +80,10 @@ def test_offscreen_case_to_finding(qt_app, tmp_path, config_home, monkeypatch):
         assert shell.evidence_page.table_model.rowCount() == 1
         shell.show_page_by_key("artifacts")
         page = shell.artifacts_page
+        deadline = time.monotonic() + 10
+        while shell.loader.busy() and time.monotonic() < deadline:
+            qt_app.processEvents()
+            time.sleep(0.01)
         assert page.table_model.rowCount() == 2
         page.query_edit.setText("courier")
         page.search_btn.click()

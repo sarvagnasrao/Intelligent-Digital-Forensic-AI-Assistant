@@ -44,13 +44,13 @@ from app.ui.pages import (
     AIAnalysisPage,
     ArtifactsSearchPage,
     AuditPage,
+    BoardPage,
     CaseManagementPage,
     EntitiesTimelinePage,
     EvidencePage,
     ExaminationPage,
     FindingsPage,
     GlobalAuditPage,
-    OverviewPage,
     ReportsPage,
     SettingsPage,
     ToolsPage,
@@ -346,7 +346,7 @@ class CaseShell(QWidget):
 
         # Pages stack
         self.pages_stack = QStackedWidget()
-        self.overview_page = OverviewPage()
+        self.overview_page = BoardPage()
         self.evidence_page = EvidencePage(nav=self)
         self.examination_page = ExaminationPage(nav=self)
         self.artifacts_page = ArtifactsSearchPage(nav=self)
@@ -367,8 +367,15 @@ class CaseShell(QWidget):
         for page in pages:
             self.pages_stack.addWidget(page)
 
-        self.overview_page.next_action_requested.connect(self.show_page_by_key)
-        self.overview_page.edit_case_requested.connect(self._edit_current_case)
+        board = self.overview_page
+        board.next_action_requested.connect(self.show_page_by_key)
+        board.show_identifier_requested.connect(self._show_identifier)
+        board.show_file_requested.connect(self.open_artifact)
+        board.ask_requested.connect(self._ask_about)
+        board.add_to_finding_requested.connect(self._add_identifier_to_finding)
+        board.open_full_map_requested.connect(lambda: self.show_page_by_key("entities"))
+        board.history_requested.connect(lambda: self.show_page_by_key("audit"))
+        board.pin_changed.connect(self._set_pin)
         self.evidence_page.examine_requested.connect(self._start_examination_for)
         self.artifacts_page.detail_pane.add_to_finding_requested.connect(self._add_to_finding)
         self.ai_page.ai_state_changed.connect(self.header.set_ai_state)
@@ -385,7 +392,10 @@ class CaseShell(QWidget):
         self._finding_sources: set[int] = set()
         self.loader = CaseLoader(self)
         self.artifacts_page.loader = self.loader
+        self.overview_page.loader = self.loader
         self.spine = TimeSpine()
+        self.overview_page.time_field = self.spine.field
+        self.spine.field_changed.connect(self.overview_page.load_map)
         self.spine.range_changed.connect(self._set_time_filter)
         self.spine.undated_requested.connect(self._show_undated)
         self.spine.show_files_requested.connect(lambda: self.show_page_by_key("artifacts"))
@@ -408,6 +418,8 @@ class CaseShell(QWidget):
         self._current_key = key
         self.rail.set_current(key)
         self.spine.set_filtering(key == "artifacts")
+        if key != "overview":
+            self.spine.set_pin(None, "")
         self._update_marks()
         self._load_times()
         self._update_next_step()
@@ -424,6 +436,35 @@ class CaseShell(QWidget):
         self.spine.set_filter(time_filter)
         self.artifacts_page.set_time_filter(time_filter)
         self.ai_page.set_time_range(time_filter is not None)
+        self.overview_page.set_time_filter(time_filter)
+
+    def _set_pin(self, when, label: str) -> None:
+        """Mark the board's selected identifier on the spine while the board is up."""
+        if self._current_key == "overview":
+            self.spine.set_pin(when, label)
+
+    def _show_identifier(self, identifier) -> None:
+        self.show_page_by_key("artifacts")
+        self.artifacts_page.show_identifier(identifier)
+
+    def _ask_about(self, question: str) -> None:
+        """Open Ask AI with the question typed in, for the investigator to send."""
+        self.show_page_by_key("ai")
+        self.ai_page.input_edit.setText(question)
+        self.ai_page.input_edit.setFocus()
+
+    def _add_identifier_to_finding(self, identifier) -> None:
+        """Offer the files holding an identifier, within the range on screen."""
+        case_id = getattr(self._case_context, "case_id", 0)
+        service = getattr(self, "_finding_service", None)
+        if service is None or not case_id:
+            return
+        service.session.expire_all()
+        search = SearchService(service.session)
+        ids = search.artifact_ids_for_identifier(case_id, identifier)
+        if self.time_filter is not None:
+            ids &= search.artifact_ids_in_time(case_id, self.time_filter)
+        self._add_to_finding(sorted(ids))
 
     def _show_undated(self) -> None:
         self._set_time_filter(TimeFilter(self.spine.field(), undated=True))
@@ -614,6 +655,8 @@ class CaseShell(QWidget):
         if previous != getattr(context, "case_id", None):
             self.time_filter = None
             self._finding_sources = set()
+            self.spine.set_pin(None, "")
+            self.overview_page.set_time_filter(None)
             self.artifacts_page.clear_time_filter()
             self.ai_page.set_time_range(False)
             self.spine.set_filter(None)

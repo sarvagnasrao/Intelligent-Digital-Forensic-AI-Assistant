@@ -96,22 +96,6 @@ def test_the_case_header_uses_the_case_reference(monkeypatch, session, case_user
     assert opened[0].case_id_str == "C-1"
 
 
-def test_overview_shows_one_correctly_labelled_artifacts_button(qt_app):
-    from app.ui.pages.overview_page import OverviewPage
-
-    widget = OverviewPage()
-    # "&&" is how Qt draws a literal ampersand; a single one becomes a shortcut.
-    assert widget.manual_entry_button.text() == "Open Artifacts && Search"
-
-    widget.update_recommendation({"key": "artifacts"})
-    assert widget.recommendation_button.text() == "Open Artifacts && Search"
-    assert widget.manual_entry_button.isHidden()
-
-    widget.update_recommendation({"key": "reports"})
-    assert not widget.manual_entry_button.isHidden()
-    widget.deleteLater()
-
-
 def test_a_case_reference_with_slashes_still_makes_a_file_name():
     assert file_tag('FIR 12/2026: "A?"', 7) == "FIR 12-2026- -A--"
     assert file_tag(" . ", 7) == "case-7"

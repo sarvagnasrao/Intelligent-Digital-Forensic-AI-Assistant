@@ -126,6 +126,23 @@ class _Chart(QWidget):
             painter.fillRect(QRectF(slot.x() + 1, base - height, width, height), color)
             if index in marked:
                 painter.fillRect(QRectF(slot.center().x() - 3, 0, 6, 6), Color.BRASS)
+        pin, label = self.spine.pin() or (None, "")
+        for index, (start, end, _) in enumerate(bins):
+            if pin is not None and start <= pin < end:
+                x = self.bin_rect(index).center().x()
+                painter.setPen(QPen(Color.ENTITY, 2))
+                painter.drawLine(int(x), 0, int(x), base)
+                room = self.width() - x - 8
+                # Near the right edge the label goes to the left of its line.
+                left = room < 160
+                box = QRectF(0 if left else x + 6, 0, x - 6 if left else room, 14)
+                side = Qt.AlignmentFlag.AlignRight if left else Qt.AlignmentFlag.AlignLeft
+                text = painter.fontMetrics().elidedText(
+                    label, Qt.TextElideMode.ElideMiddle, int(box.width()))
+                # A bar can fill the whole height, so the words get their own ground.
+                ground = painter.boundingRect(box, side, text).adjusted(-3, 0, 3, 0)
+                painter.fillRect(ground, Color.BG_SECONDARY)
+                painter.drawText(box, side, text)
         if self.hasFocus():
             painter.setPen(QPen(Color.TEXT_PRIMARY, 1, Qt.PenStyle.DotLine))
             painter.drawRect(self.bin_rect(self.cursor_bin).adjusted(0.5, 0.5, -0.5, -0.5))
@@ -140,6 +157,7 @@ class TimeSpine(QWidget):
     range_changed = Signal(object)  # TimeFilter | None, only for what the user does here
     undated_requested = Signal()
     show_files_requested = Signal()
+    field_changed = Signal()  # now showing the other of created and modified
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -149,6 +167,7 @@ class TimeSpine(QWidget):
         self._bins: list[tuple[datetime, datetime, int]] = []
         self._filter: TimeFilter | None = None
         self._marks: set[int] = set()
+        self._pin: tuple[datetime, str] | None = None
         self._filtering = False
         self._field_chosen = False
         self._retry: Callable | None = None
@@ -211,14 +230,25 @@ class TimeSpine(QWidget):
             self._times[field] = [
                 (row[0], to_local(row[column])) for row in self._rows if row[column] is not None
             ]
+        shown = self.field()
         if self._filter is None and not self._field_chosen:
             self._show_field("created" if self._times["created"] or not self._times["modified"]
                              else "modified")
         self.rebin()
+        if self.field() != shown:
+            self.field_changed.emit()
 
     def set_marks(self, db_ids: set[int]) -> None:
         self._marks = set(db_ids)
         self.chart.update()
+
+    def set_pin(self, when: datetime | None, label: str) -> None:
+        """Point at one moment, given as the database holds it."""
+        self._pin = None if when is None else (to_local(when), label)
+        self.chart.update()
+
+    def pin(self) -> tuple[datetime, str] | None:
+        return self._pin
 
     def marks(self) -> set[int]:
         return set(self._marks)
@@ -317,6 +347,7 @@ class TimeSpine(QWidget):
         self.rebin()
         if chosen is not None:
             self.range_changed.emit(self._filter)
+        self.field_changed.emit()
 
     def _in_range(self) -> int:
         chosen = self._filter

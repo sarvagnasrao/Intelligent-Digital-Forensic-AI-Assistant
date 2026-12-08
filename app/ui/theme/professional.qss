@@ -763,8 +763,7 @@ QFrame[sidebar="true"] {
 }
 
 /* Shared page panels keep split views visually grouped without adding noise. */
-QFrame#DetailPane, QFrame#CitationPanel, QFrame#StatusStrip,
-QFrame#OverviewHeader, QFrame#WorkflowCard, QFrame#OverviewRecommendation {
+QFrame#DetailPane, QFrame#CitationPanel, QFrame#StatusStrip {
     background: @bg-secondary;
     border: 1px solid @border-subtle;
     border-radius: 8px;
@@ -779,12 +778,6 @@ QCheckBox:hover, QRadioButton:hover {
 }
 QCheckBox:disabled, QRadioButton:disabled {
     color: @text-muted;
-}
-QFrame#WorkflowCard:hover {
-    border-color: @border-default;
-}
-QFrame#OverviewRecommendation {
-    background: @bg-tertiary;
 }
 QWidget#DetailActions {
     background: transparent;
@@ -1338,6 +1331,21 @@ QLabel#Mono { font-family: "Consolas", monospace; color: @text-value; }
 QLabel#Faint { color: @faint; }
 QLabel#FileTag { color: @file; }
 QLabel#EntityTag { color: @entity; }
+
+/* Board: five-part bar, compact panel buttons and link map points */
+QFrame#Panel QPushButton { padding: 0 10px; }
+QFrame#StepPart { background: @border-default; border: none; border-radius: 2px; }
+QFrame#StepPart[state="done"] { background: @good; }
+QFrame#StepPart[state="now"] { background: @brass; }
+QPushButton#MapCentre, QPushButton#MapFile, QPushButton#MapEntity, QPushButton#MapMore {
+    min-width: 0; min-height: 0; padding: 4px 8px; background: @bg-secondary; color: @text-primary;
+}
+QPushButton#MapCentre { background: @brass-tint; border: 2px solid @brass; border-radius: 16px; }
+QPushButton#MapFile { border: 2px solid @file; border-radius: 4px; }
+QPushButton#MapEntity { border: 2px solid @entity; border-radius: 16px; }
+QPushButton#MapMore { border: 1px dashed @border-default; border-radius: 8px; color: @text-secondary; }
+QPushButton#MapCentre:focus, QPushButton#MapFile:focus, QPushButton#MapEntity:focus,
+QPushButton#MapMore:focus { background: @bg-tertiary; border-style: double; border-width: 3px; }
 QWidget#TimeSpine { background: @spine; border-top: 1px solid @border-default; }
 
 /* Files page: mode pills and filter chips */

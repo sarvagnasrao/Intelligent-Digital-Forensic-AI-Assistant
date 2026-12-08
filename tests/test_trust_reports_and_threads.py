@@ -59,7 +59,8 @@ def test_report_worker_generates_for_a_real_investigator(qt_app, database):
     worker.run()
 
     assert errors == []
-    assert done and done[0]["file_size"] > 0
+    assert done
+    assert done[0]["file_size"] > 0
 
 
 def test_report_page_attributes_to_whoever_is_signed_in_now(qt_app):

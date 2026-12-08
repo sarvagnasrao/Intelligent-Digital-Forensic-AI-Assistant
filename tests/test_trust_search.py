@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from test_search import FakeResponse, add_artifact, session  # noqa: F401
 
 from app.artifacts.models import ArtifactType
 from app.artifacts.service import (
@@ -12,7 +13,6 @@ from app.artifacts.service import (
     build_fts_query,
     question_keyword_query,
 )
-from test_search import FakeResponse, add_artifact, session  # noqa: F401
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def embed_with(monkeypatch, service, value):
 
 
 @pytest.mark.parametrize(
-    "vector, status",
+    ("vector", "status"),
     [([], 200), ([0.1], 500), ([0.1], 404), (ConnectionError("refused"), 200)],
 )
 def test_semantic_search_that_cannot_run_raises(service, monkeypatch, vector, status):

@@ -1095,7 +1095,8 @@ class AskWorker(QObject):
 
         Semantic search needs an embedding model and a populated collection;
         when either is missing hybrid_search returns keyword hits only and
-        ``search_warning`` records why. A no-hit result stays empty; unrelated recent artifacts are not a safe
+        ``search_warning`` records why. A no-hit result stays empty; unrelated
+        recent artifacts are not a safe
         substitute for retrieved evidence.
         """
         references = list(dict.fromkeys(

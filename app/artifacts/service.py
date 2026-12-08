@@ -177,7 +177,7 @@ from had has have he her him his how i if in into is it its me my near no not
 of on or our she should show so some tell than that the their them then there
 these they this those to was we were what when where which who whom whose why
 will with would you your find give list please anyone anything someone something
-""".split())
+""".split())  # noqa: SIM905
 
 
 class SearchError(RuntimeError):

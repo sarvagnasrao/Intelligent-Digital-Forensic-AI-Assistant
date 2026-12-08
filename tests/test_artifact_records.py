@@ -278,7 +278,8 @@ def test_targeted_lookup_preserves_duplicate_and_pathless_behavior(session, reco
     assert stats == {"created": 2, "updated": 3}
     # "first" records the same partition as the incoming file; "second" records
     # nothing, so it is left alone rather than overwritten by path.
-    assert [row.name for row in rows] == ["updated", "second", "old null", "same null", "same empty"]
+    names = [row.name for row in rows]
+    assert names == ["updated", "second", "old null", "same null", "same empty"]
     assert rows[0].examination_job_id == 2
 
 

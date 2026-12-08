@@ -44,7 +44,8 @@ def extractor_that_raises(error):
 
 
 def test_a_parser_error_is_recorded_and_the_scan_continues(two_files, monkeypatch):
-    monkeypatch.setattr(worker, "extract_text_content", extractor_that_raises(ValueError("bad zip")))
+    broken = extractor_that_raises(ValueError("bad zip"))
+    monkeypatch.setattr(worker, "extract_text_content", broken)
 
     bad, good = worker.walk_and_extract_artifacts("unused.img")
 

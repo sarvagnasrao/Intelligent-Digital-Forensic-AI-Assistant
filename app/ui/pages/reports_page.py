@@ -776,7 +776,7 @@ class ReportsPage(ResponsivePage):
         self._refresh_template_label()
         self.refresh()
 
-    def _remember_user(self, user: "User") -> None:
+    def _remember_user(self, user: User) -> None:
         try:
             self.current_user_id = int(getattr(user, "id", 1) or 1)
         except Exception:
@@ -790,7 +790,7 @@ class ReportsPage(ResponsivePage):
         except Exception:
             self.current_user_name = "Investigator"
 
-    def _active_user(self) -> "User | None":
+    def _active_user(self) -> User | None:
         """Whoever is signed in now.
 
         The service is wired once per window, so the user handed over then is

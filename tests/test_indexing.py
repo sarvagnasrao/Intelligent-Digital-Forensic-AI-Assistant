@@ -419,3 +419,17 @@ def test_existing_collection_is_not_recreated(session, service, monkeypatch):
 
     collection_urls = [url for url in service._client.put_urls if "/points?" not in url]
     assert collection_urls == []
+
+
+def test_unreachable_index_names_the_services_needed(session, service, monkeypatch):
+    add_artifacts(session, 1)
+
+    async def refused(_collection):
+        raise ConnectionError("All connection attempts failed")
+
+    monkeypatch.setattr(service, "_ensure_collection", refused)
+    message = run_index(service)["error"]
+
+    assert "All connection attempts failed" in message
+    assert "Qdrant" in message
+    assert "embedding model" in message

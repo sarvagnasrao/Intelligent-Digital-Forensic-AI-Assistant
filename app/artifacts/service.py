@@ -1301,7 +1301,10 @@ class SearchService:
 
         except Exception as e:
             self.session.rollback()
-            return {"indexed": 0, "error": str(e)}
+            return {"indexed": 0, "error": (
+                f"Indexing could not finish: {e}\n\nSearch by meaning needs Qdrant and an "
+                "embedding model (see Settings, Services). Exact-word search still works."
+            )}
 
     async def _ensure_collection(self, collection_name: str):
         """Create Qdrant collection if it doesn't exist."""

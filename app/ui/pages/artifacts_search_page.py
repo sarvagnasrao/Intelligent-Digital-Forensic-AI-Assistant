@@ -178,6 +178,7 @@ class SnippetDelegate(QStyledItemDelegate):
 
 if TYPE_CHECKING:
     from app.artifacts.service import SearchService
+    from app.ui.case_loader import CaseLoader
 
 
 class ArtifactTableModel(QStandardItemModel):
@@ -949,6 +950,9 @@ class ArtifactsSearchPage(ResponsivePage):
         self._rerun_pending = False
         self._identifier: IdentifierFilter | None = None
         self._open_threads: list[QThread] = []
+        # Set by the case shell; without one the listing loads in place.
+        self.loader: CaseLoader | None = None
+        self._pending_select: int | None = None
         
 
     def _setup_layout(self):
@@ -1212,6 +1216,10 @@ class ArtifactsSearchPage(ResponsivePage):
         self.empty_results.setProperty("muted", True)
         results_layout.addWidget(self.empty_results, 1)
         self.empty_results.hide()
+        self.retry_button = QPushButton("Retry")
+        self.retry_button.clicked.connect(lambda: self._load_case_artifacts())
+        results_layout.addWidget(self.retry_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.retry_button.hide()
         results_layout.addWidget(self.table_view, 1)
         splitter.addWidget(results_container)
 
@@ -1251,6 +1259,7 @@ class ArtifactsSearchPage(ResponsivePage):
     def _set_empty_results(self, message: str | None) -> None:
         self.empty_results.setText(message or "")
         self.empty_results.setVisible(bool(message))
+        self.retry_button.hide()
         self.table_view.setVisible(not message)
         # An empty inspector duplicates the empty-state message and consumes
         # valuable space on a laptop. Restore it when results are available.
@@ -1334,6 +1343,10 @@ class ArtifactsSearchPage(ResponsivePage):
         self._show_time_filter(time_filter)
         self._apply_time_filter()
 
+    def clear_time_filter(self) -> None:
+        """Forget the range without loading anything; the case is changing."""
+        self._show_time_filter(None)
+
     def _show_time_filter(self, time_filter: TimeFilter | None) -> None:
         controls = (self.date_preset, self.date_field, self.date_from, self.date_to)
         for control in controls:
@@ -1398,17 +1411,41 @@ class ArtifactsSearchPage(ResponsivePage):
             ArtifactType(self.type_filter.currentText())
             if self.type_filter.currentIndex() > 0 else None
         )
-        identifier = self._identifier
-        extra = {"identifier": identifier} if identifier else {}
-        try:
-            results = self.search_service.list_case_artifacts(
-                self.case_context.case_id, artifact_type, self.time_filter(),
-                evidence_id=self.evidence_filter.currentData(), **extra,
-            )
-        except Exception as exc:
-            self.result_summary.setText("Could not load artifacts")
-            QMessageBox.critical(self, "Artifact List Error", str(exc))
+        wanted = (self.case_context.case_id, artifact_type, self.time_filter())
+        extra = {"evidence_id": self.evidence_filter.currentData()}
+        if self._identifier:
+            extra["identifier"] = self._identifier
+        if self.loader is None:
+            try:
+                results = self.search_service.list_case_artifacts(*wanted, **extra)
+            except Exception as exc:
+                self.result_summary.setText("Could not load artifacts")
+                QMessageBox.critical(self, "Artifact List Error", str(exc))
+                return
+            self._show_case_artifacts(results)
             return
+        # A large case takes seconds to list, so the window does not wait for it.
+        from app.artifacts.service import SearchService
+
+        self._populate([], [])
+        self.detail_pane.set_artifact(None)
+        self._set_empty_results("Loading files")
+        self._set_headline("Loading files")
+        self.result_summary.clear()
+        self.loader.load(
+            "files",
+            lambda session: SearchService(session).list_case_artifacts(*wanted, **extra),
+            self._show_case_artifacts,
+            self._show_load_error,
+        )
+
+    def _show_load_error(self, message: str) -> None:
+        self._set_headline("Files not loaded")
+        self._set_empty_results(f"Could not load files: {message}")
+        self.retry_button.show()
+
+    def _show_case_artifacts(self, results: list[dict]) -> None:
+        identifier = self._identifier
         results = self._filter_results_by_content(results)
         if identifier:
             for item in results:
@@ -1424,6 +1461,7 @@ class ArtifactsSearchPage(ResponsivePage):
         self.table_view.clearSelection()
         if results:
             self.table_view.selectRow(0)
+            self._select_pending()
         else:
             self.detail_pane.set_artifact(None)
         self._set_headline(headline(
@@ -1483,7 +1521,13 @@ class ArtifactsSearchPage(ResponsivePage):
     def show_artifact(self, db_id: int) -> None:
         """Select one file in the case inventory."""
         self._reset_filters()
+        self._pending_select = db_id
         self._load_case_artifacts()
+
+    def _select_pending(self) -> None:
+        db_id, self._pending_select = self._pending_select, None
+        if db_id is None:
+            return
         for row in range(self.table_model.rowCount()):
             if self.table_model.get_artifact_at_row(row).id == db_id:
                 self.table_view.selectRow(row)
@@ -1601,6 +1645,8 @@ class ArtifactsSearchPage(ResponsivePage):
 
     def _invalidate_search(self):
         self._search_generation += 1
+        if self.loader is not None:
+            self.loader.cancel("files")
         self._last_search_query = ""
         self.progress_bar.hide()
 

@@ -134,6 +134,10 @@ QPushButton {
     font-weight: 500;
     min-height: 36px;
 }
+QWidget#TimeSpine QPushButton, QWidget#TimeSpine QComboBox {
+    min-height: 26px;
+    padding: 0 8px;
+}
 QPushButton:hover {
     background-color: @bg-elevated;
     border-color: @accent;

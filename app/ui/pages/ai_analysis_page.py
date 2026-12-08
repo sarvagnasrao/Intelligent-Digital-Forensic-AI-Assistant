@@ -398,9 +398,11 @@ class CitationPanel(QFrame):
     """Right panel: the sources behind the answer."""
 
     opened = Signal(int)
+    sources_changed = Signal(object)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self.db_ids: set[int] = set()
         self.setObjectName("CitationPanel")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         configure_detail_pane(self)
@@ -464,6 +466,8 @@ class CitationPanel(QFrame):
             card.setParent(None)
             card.deleteLater()
         self.cards = []
+        self.db_ids = {cite["db_id"] for cite in citations if cite.get("db_id")}
+        self.sources_changed.emit(self.db_ids)
         for citation in citations:
             card = SourceCard(citation)
             card.opened.connect(self.opened)
@@ -1450,6 +1454,10 @@ class AIAnalysisPage(ResponsivePage):
         self.nav = nav
         super().__init__(parent=parent)
 
+    def set_time_range(self, active: bool) -> None:
+        """Say that the range on the time spine is not a limit on retrieval."""
+        self.range_note.setVisible(active)
+
     def _setup_layout(self):
         self._status_thread: QThread | None = None
         self._status_worker: StatusCheckWorker | None = None
@@ -1545,6 +1553,12 @@ class AIAnalysisPage(ResponsivePage):
         answer_row.addWidget(self.more_btn)
         answer_row.addStretch(1)
         chat_layout.addLayout(answer_row)
+
+        self.range_note = QLabel("The time range does not limit what Ask AI searches")
+        self.range_note.setObjectName("Faint")
+        self.range_note.setWordWrap(True)
+        self.range_note.hide()
+        chat_layout.addWidget(self.range_note)
 
         # Keep case-wide options above the composer; the model belongs beside
         # the message it will be used to send.
@@ -1662,7 +1676,8 @@ class AIAnalysisPage(ResponsivePage):
             if self._chat_splitter.orientation() != orientation:
                 self._chat_splitter.setOrientation(orientation)
                 stacked = orientation == Qt.Orientation.Vertical
-                self._chat_container_pane.setMinimumHeight(420 if stacked else 0)
+                # Low enough that the composer stays on screen above the time spine.
+                self._chat_container_pane.setMinimumHeight(360 if stacked else 0)
                 self.citation_panel.setMinimumHeight(220 if stacked else 0)
                 self.citation_panel.setMaximumWidth(
                     16777215 if orientation == Qt.Orientation.Vertical else DETAIL_PANE_MAX_WIDTH

@@ -379,6 +379,21 @@ class SearchService:
             for artifact in self.session.execute(stmt).scalars().all()
         ]
 
+    def case_times(self, case_id: int) -> list[tuple]:
+        """(file id, created, modified) for every file the case still holds."""
+        from app.evidence.models import Evidence
+
+        stmt = (
+            select(Artifact.id, Artifact.created_time, Artifact.modified_time)
+            .join(Evidence, Artifact.evidence_id == Evidence.id)
+            .where(
+                Artifact.case_id == case_id,
+                Evidence.case_id == case_id,
+                Evidence.removed_at.is_(None),
+            )
+        )
+        return [tuple(row) for row in self.session.execute(stmt)]
+
     @staticmethod
     def _in_time(stmt, time_filter: TimeFilter | None):
         if time_filter is None:

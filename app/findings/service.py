@@ -223,6 +223,15 @@ class FindingService:
             if not is_identity_hypothesis(finding)
         ]
 
+    def source_artifact_ids(self, case_id: int) -> set[int]:
+        """Files linked to any finding of the case."""
+        stmt = (
+            select(FindingArtifactLink.artifact_id)
+            .join(Finding, FindingArtifactLink.finding_id == Finding.id)
+            .where(Finding.case_id == case_id)
+        )
+        return set(self.session.scalars(stmt))
+
     def add_sources(
         self, finding_id: int, artifact_ids: list[int], relevance: str, actor: User
     ) -> int:

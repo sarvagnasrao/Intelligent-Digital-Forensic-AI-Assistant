@@ -22,7 +22,10 @@ from PySide6.QtWidgets import (
 )
 
 from app.auth.models import User, UserRole
+from app.artifacts.filters import TimeFilter
+from app.artifacts.service import SearchService
 from app.config import get_config
+from app.findings.service import FindingService
 from app.i18n import LanguageManager, retranslate_widgets, tr
 from app.ui.auto_refresh import AutoRefreshController
 from app.ui.base import (
@@ -32,6 +35,7 @@ from app.ui.base import (
     NavList,
     SidebarWidget,
 )
+from app.ui.case_loader import CaseLoader
 from app.ui.case_topbar import CaseTopBar
 from app.ui.case_rail import RAIL_ITEMS, CaseRail
 from app.ui.header_bar import AppHeaderBar
@@ -53,6 +57,7 @@ from app.ui.pages import (
     UserManagementPage,
 )
 from app.ui.theme.manager import ThemeManager
+from app.ui.time_spine import TimeSpine
 from app.util.ollama_service import ensure_running as ensure_ollama_running
 from app.util.ollama_service import stop_managed as stop_managed_ollama
 
@@ -374,6 +379,20 @@ class CaseShell(QWidget):
         )
 
         column.addWidget(self.pages_stack, 1)
+
+        # One time range per case, shown under every page.
+        self.time_filter: TimeFilter | None = None
+        self._finding_sources: set[int] = set()
+        self.loader = CaseLoader(self)
+        self.artifacts_page.loader = self.loader
+        self.spine = TimeSpine()
+        self.spine.range_changed.connect(self._set_time_filter)
+        self.spine.undated_requested.connect(self._show_undated)
+        self.spine.show_files_requested.connect(lambda: self.show_page_by_key("artifacts"))
+        self.artifacts_page.time_filter_changed.connect(self._set_time_filter)
+        self.ai_page.citation_panel.sources_changed.connect(self._update_marks)
+        self.findings_page.sources_changed.connect(self._update_marks)
+        column.addWidget(self.spine)
         self.rail.set_current(self._current_key)
 
     def set_sidebar_collapsed(self, collapsed: bool) -> None:
@@ -388,6 +407,9 @@ class CaseShell(QWidget):
         self.pages_stack.setCurrentWidget(page)
         self._current_key = key
         self.rail.set_current(key)
+        self.spine.set_filtering(key == "artifacts")
+        self._update_marks()
+        self._load_times()
         self._update_next_step()
         self._update_seal()
         # Pages that read from the database reload when they are opened, so
@@ -395,6 +417,48 @@ class CaseShell(QWidget):
         on_shown = getattr(page, "on_page_shown", None)
         if callable(on_shown):
             on_shown()
+
+    def _set_time_filter(self, time_filter: TimeFilter | None) -> None:
+        """Hand the case's range to everything that shows it."""
+        self.time_filter = time_filter
+        self.spine.set_filter(time_filter)
+        self.artifacts_page.set_time_filter(time_filter)
+        self.ai_page.set_time_range(time_filter is not None)
+
+    def _show_undated(self) -> None:
+        self._set_time_filter(TimeFilter(self.spine.field(), undated=True))
+        self.show_page_by_key("artifacts")
+
+    def _load_times(self) -> None:
+        case_id = getattr(self._case_context, "case_id", 0)
+        if not case_id:
+            return
+
+        def read(session):
+            return (
+                SearchService(session).case_times(case_id),
+                FindingService(session).source_artifact_ids(case_id),
+            )
+
+        def show(result):
+            rows, self._finding_sources = result
+            self.spine.set_rows(rows)
+            self._update_marks()
+
+        self.loader.load(
+            "times", read, show,
+            lambda message: self.spine.set_error(message, self._load_times),
+        )
+
+    def _update_marks(self, *_args) -> None:
+        """Mark the sources on screen; elsewhere, everything findings rest on."""
+        if self._current_key == "ai":
+            ids = self.ai_page.citation_panel.db_ids
+        elif self._current_key == "findings":
+            ids = self.findings_page.shown_source_ids
+        else:
+            ids = self._finding_sources
+        self.spine.set_marks(ids)
 
     def _start_examination_for(self, evidence_pk: int) -> None:
         """Open Examination with the evidence picked on the Evidence page."""
@@ -544,7 +608,16 @@ class CaseShell(QWidget):
         )
 
     def set_case_context(self, context: CaseContext):
+        previous = getattr(self._case_context, "case_id", None)
         self._case_context = context
+        self.loader.reset()
+        if previous != getattr(context, "case_id", None):
+            self.time_filter = None
+            self._finding_sources = set()
+            self.artifacts_page.clear_time_filter()
+            self.ai_page.set_time_range(False)
+            self.spine.set_filter(None)
+            self.spine.set_loading()
         # Case-scoped services own long-lived sessions. Inject them before the
         # pages load, otherwise the Evidence page cannot persist registrations
         # and the Examination page renders empty selectors and tables.
@@ -567,6 +640,7 @@ class CaseShell(QWidget):
                 from app.artifacts.service import SearchService
                 search_service = SearchService(session)
                 self.artifacts_page.set_search_service(search_service)
+        self._load_times()
 
         # Start the analysis queue for this case. It runs one job at a time in
         # the background and waits whenever an examination is running.
@@ -831,6 +905,7 @@ class NavigationController(QObject):
                         logging.getLogger(__name__).warning(
                             "A page failed to shut down cleanly", exc_info=True
                         )
+        self.case_shell.loader.shutdown()
         leftover = qt_threads.stop_all(wait_ms=3000)
         if leftover:
             logging.getLogger(__name__).warning(

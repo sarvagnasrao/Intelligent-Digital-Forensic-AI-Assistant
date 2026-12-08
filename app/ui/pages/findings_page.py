@@ -452,8 +452,11 @@ class IdentityHypothesisDialog(QDialog):
 
 
 class FindingsPage(ResponsivePage):
+    sources_changed = Signal(object)
+
     def __init__(self, nav=None, parent: QWidget | None = None):
         super().__init__(parent=parent)
+        self.shown_source_ids: set[int] = set()
         self.nav = nav
         self.case_context: CaseContext | None = None
         self.finding_service = None
@@ -573,6 +576,7 @@ class FindingsPage(ResponsivePage):
             self.table_model.populate(findings)
             fit_columns(self.table_view)
             self.detail_pane.set_finding(None)
+            self._set_shown_sources(set())
         except Exception as exc:
             QMessageBox.warning(self, "Could not load findings", str(exc))
 
@@ -614,8 +618,14 @@ class FindingsPage(ResponsivePage):
             if finding:
                 artifacts = self.finding_service.get_finding_artifacts(finding.id)
                 self.detail_pane.set_finding(finding, artifacts)
+                self._set_shown_sources({artifact.id for artifact in artifacts})
                 return
         self.detail_pane.set_finding(None)
+        self._set_shown_sources(set())
+
+    def _set_shown_sources(self, ids: set[int]) -> None:
+        self.shown_source_ids = ids
+        self.sources_changed.emit(ids)
 
     def _on_new_finding(self):
         if not self.finding_service or not self.case_context:

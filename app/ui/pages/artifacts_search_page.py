@@ -531,6 +531,8 @@ class ArtifactDetailPane(QFrame):
         self.hash_value.setText(artifact.content_hash or "Not available")
         self.hash_value.home(False)
         self.copy_hash_button.setEnabled(bool(artifact.content_hash))
+        # Without a digest the button only squeezes "Not available" off its box.
+        self.copy_hash_button.setVisible(bool(artifact.content_hash))
         self.copy_id_button.setEnabled(True)
         self.copy_path_button.setEnabled(bool(artifact.source_path))
         self.delete_button.setEnabled(True)

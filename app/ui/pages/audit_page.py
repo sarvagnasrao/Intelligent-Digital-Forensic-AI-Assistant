@@ -38,7 +38,7 @@ from app.evidence.models import CustodyEvent, Evidence
 from app.ui.base import CaseContext, ResponsivePage, file_tag, fit_columns
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
-from app.util.time import format_local_date
+from app.util.time import format_local_date, format_with_zone
 
 
 class AuditTableModel(QStandardItemModel):
@@ -144,7 +144,7 @@ class AuditDetailPane(QFrame):
         self.title.setText(f"{event.event_type} — {event.action}")
         lines = [
             f"Event ID: {event.event_id}",
-            f"Timestamp: {event.timestamp.isoformat() if event.timestamp else '—'}",
+            f"Timestamp: {format_with_zone(event.timestamp) or '—'}",
             f"Type: {event.event_type}",
             f"Action: {event.action}",
             f"Result: {event.result}",
@@ -169,7 +169,7 @@ class AuditDetailPane(QFrame):
         self.title.setText(f"{event.event_type.replace('_', ' ').title()} — {evidence.evidence_id if evidence else 'Evidence'}")
         lines = [
             f"Custody record: #{event.id}",
-            f"Timestamp: {event.performed_at.isoformat() if event.performed_at else '—'}",
+            f"Timestamp: {format_with_zone(event.performed_at) or '—'}",
             f"Evidence: {evidence.evidence_id if evidence else '—'} — {evidence.name if evidence else '—'}",
             f"Evidence status: {getattr(getattr(evidence, 'status', None), 'value', '—')}",
             f"Event: {event.event_type}",

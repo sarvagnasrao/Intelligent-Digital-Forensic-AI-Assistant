@@ -27,7 +27,7 @@ from app.audit.models import AuditEvent
 from app.ui.base import CaseContext, ResponsivePage
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
-from app.util.time import format_local_date
+from app.util.time import format_local_date, format_with_zone
 
 
 class AuditTableModel(QStandardItemModel):
@@ -95,7 +95,7 @@ class AuditDetailPane(QFrame):
 
         lines = [
             f"Event ID: {event.event_id}",
-            f"Timestamp: {event.timestamp.isoformat() if event.timestamp else '—'}",
+            f"Timestamp: {format_with_zone(event.timestamp) or '—'}",
             f"Type: {event.event_type}",
             f"Action: {event.action}",
             f"Result: {event.result}",

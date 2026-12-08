@@ -12,7 +12,7 @@ plain ``timezone`` offset and does not need the optional ``tzdata`` package.
 from __future__ import annotations
 
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # Indian Standard Time: UTC+05:30, fixed year-round (no DST).
@@ -56,6 +56,18 @@ def format_local(dt: datetime | None, fmt: str = "%H:%M:%S") -> str:
     if local is None:
         return ""
     return local.strftime(fmt)
+
+
+def format_with_zone(dt: datetime | None) -> str:
+    """Full local time with its offset, followed by the stored UTC value."""
+    local = to_local(dt)
+    if local is None:
+        return ""
+    utc = local.astimezone(UTC)
+    return (
+        f"{local:%Y-%m-%d %H:%M:%S} UTC{local.isoformat()[-6:]} "
+        f"({utc:%Y-%m-%d %H:%M:%S} UTC)"
+    )
 
 
 def format_local_date(dt: datetime | None, fmt: str = "%Y-%m-%d %H:%M") -> str:

@@ -422,7 +422,10 @@ class LoginDialog(QDialog):
         self.login_btn.setObjectName("SignInButton")
         self.login_btn.setMinimumHeight(42)
         self.login_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.login_btn.setDefault(True)
+        # The password box already submits on Enter. A default button would
+        # fire as well, submitting a second time with the box cleared.
+        # keyPressEvent covers Enter while the button itself has focus.
+        self.login_btn.setAutoDefault(False)
         self.login_btn.setStyleSheet(f"""
             QPushButton#SignInButton {{
                 color: {self.SIGNIN_FG};
@@ -616,6 +619,13 @@ class LoginDialog(QDialog):
     def set_login_callback(self, callback):
         """Register authentication callback returning (success, user)."""
         self.login_callback = callback
+
+    def keyPressEvent(self, event):
+        enter = event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        if enter and self.login_btn.hasFocus():
+            self.login_btn.click()
+            return
+        super().keyPressEvent(event)
 
     def _show_error(self, message):
         self.error_label.setText(message)

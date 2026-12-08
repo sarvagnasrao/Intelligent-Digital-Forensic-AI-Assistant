@@ -625,6 +625,10 @@ QMenu::item:selected {
     background: @accent-strong;
     color: @text-primary;
 }
+QMenu::item:disabled {
+    color: @text-disabled;
+    background: transparent;
+}
 QMenu::separator {
     height: 1px;
     background: @bg-tertiary;

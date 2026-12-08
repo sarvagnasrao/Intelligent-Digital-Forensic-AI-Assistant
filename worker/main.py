@@ -1824,24 +1824,19 @@ async def generate(request: GenerateRequest):
         prompt_overhead_tokens = 800
         usable_tokens = max(512, num_ctx - num_predict - prompt_overhead_tokens)
         remaining_context_chars = max(2000, int(usable_tokens * CHARS_PER_TOKEN))
-        if request.mode not in ("raw", "conversation"):
-            evidence_chars = sum(
-                len(art.get("content_text", "") or "") for art in request.context_artifacts
-            )
-            if evidence_chars > remaining_context_chars:
-                return GenerateResponse(success=False, error=(
-                    "Retrieved evidence exceeds the AI context budget; no answer was generated. "
-                    "Narrow the question or increase the configured context window."
-                ))
-
         # Build context from artifacts
         context_parts = []
         citations = []
 
         for art in request.context_artifacts:
             content = art.get("content_text", "")
-            if content and remaining_context_chars > 0:
-                content = content[:remaining_context_chars]
+            if content:
+                # Passages arrive best first and go in whole; only the best one
+                # is ever shortened, so a source is never half-read.
+                if len(content) > remaining_context_chars:
+                    if citations:
+                        break
+                    content = content[:remaining_context_chars]
                 remaining_context_chars -= len(content)
                 source_number = len(citations) + 1
                 context_parts.append(

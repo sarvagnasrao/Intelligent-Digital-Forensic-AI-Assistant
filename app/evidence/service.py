@@ -7,9 +7,11 @@ import mimetypes
 import os
 import re
 import shutil
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -20,6 +22,42 @@ from app.evidence.models import CustodyEvent, Evidence, EvidenceHash, EvidenceSt
 
 if TYPE_CHECKING:
     from app.auth.models import Case
+
+
+class HashState(StrEnum):
+    """What may truthfully be said about stored evidence."""
+
+    NONE = "none"
+    MISSING = "missing"
+    MISMATCH = "mismatch"
+    UNVERIFIED = "unverified"
+    MATCHES = "matches"
+
+
+@dataclass(frozen=True)
+class SealState:
+    state: HashState
+    unverified: int = 0
+    oldest_verified: datetime | None = None
+
+    @property
+    def text(self) -> str:
+        if self.state is HashState.UNVERIFIED:
+            return f"{self.unverified} item{'s' if self.unverified != 1 else ''} not verified"
+        return {
+            HashState.NONE: "No evidence yet",
+            HashState.MISSING: "Evidence file missing",
+            HashState.MISMATCH: "Hash mismatch",
+            HashState.MATCHES: "Evidence hash matches",
+        }[self.state]
+
+    @property
+    def tone(self) -> Literal["good", "bad", "neutral"]:
+        if self.state is HashState.MATCHES:
+            return "good"
+        if self.state in (HashState.MISSING, HashState.MISMATCH):
+            return "bad"
+        return "neutral"
 
 
 class EvidenceService:
@@ -630,6 +668,51 @@ class EvidenceService:
         if not target or not Path(target).is_file():
             return self.STORED_MISSING
         return self.STORED_PRESENT if evidence.stored_path else self.STORED_REFERENCE
+
+    def _files_missing(self, evidence: Evidence) -> bool:
+        """True when any part of the recorded image is gone. Stat only."""
+        if self.file_state(evidence) == self.STORED_MISSING:
+            return True
+        try:
+            parts = self._split_image_parts(Path(evidence.stored_path or evidence.source_path))
+            present = sum(part.stat().st_size for part in parts)
+        except (OSError, ValueError):
+            return True
+        # A lost last segment leaves no gap to detect, only too few bytes.
+        return present < (evidence.size_bytes or 0)
+
+    def hash_state(self, evidence: Evidence) -> HashState:
+        """State of one item; the first matching rule wins."""
+        if self._files_missing(evidence):
+            return HashState.MISSING
+        references = [row for row in evidence.hashes if row.is_reference]
+        if evidence.status == EvidenceStatus.INTEGRITY_FAILED or any(
+            row.match_result is False for row in references
+        ):
+            return HashState.MISMATCH
+        if any(row.match_result is True for row in references):
+            return HashState.MATCHES
+        return HashState.UNVERIFIED
+
+    def seal_state(self, case_id: int) -> SealState:
+        """The one claim the case seal makes about all evidence in the case."""
+        items = self.get_evidence_by_case(case_id)
+        if not items:
+            return SealState(HashState.NONE)
+        states = [self.hash_state(item) for item in items]
+        for worst in (HashState.MISSING, HashState.MISMATCH):
+            if worst in states:
+                return SealState(worst)
+        unverified = states.count(HashState.UNVERIFIED)
+        if unverified:
+            return SealState(HashState.UNVERIFIED, unverified=unverified)
+        checked = [
+            row.verified_at
+            for item in items
+            for row in item.hashes
+            if row.is_reference and row.match_result is True and row.verified_at
+        ]
+        return SealState(HashState.MATCHES, oldest_verified=min(checked, default=None))
 
     def disk_size(self, evidence: Evidence) -> int:
         """Bytes actually present on disk for this item."""

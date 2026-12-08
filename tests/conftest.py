@@ -52,3 +52,102 @@ def qt_app():
     from PySide6.QtWidgets import QApplication
 
     return QApplication.instance() or QApplication([])
+
+
+class CaseFactory:
+    """A case with one admin investigator in a temporary database."""
+
+    def __init__(self, session, data_dir: Path):
+        from app.auth.models import Case, User, UserRole
+
+        self.session = session
+        self.data_dir = data_dir
+        self.user = self._add(User(
+            username="admin", email="admin@example.test", password_hash="x",
+            full_name="Case Investigator", role=UserRole.ADMIN,
+        ))
+        self.case = self._add(Case(case_id="CASE-1", title="Seal case", created_by_id=self.user.id))
+        self._count = 0
+
+    def _add(self, row):
+        self.session.add(row)
+        self.session.commit()
+        return row
+
+    def _next(self) -> int:
+        self._count += 1
+        return self._count
+
+    def evidence(self, name="disk.E01", status=None, stored=True):
+        from app.evidence.models import Evidence, EvidenceStatus
+
+        number = self._next()
+        folder = self.data_dir / f"evidence{number}"
+        path = folder / name
+        size = 0
+        if stored:
+            folder.mkdir()
+            path.write_bytes(b"x" * 64)
+            size = 64
+        return self._add(Evidence(
+            evidence_id=f"EVD-{number}", case_id=self.case.id, name=name,
+            source_path=str(path), stored_path=str(path) if stored else None,
+            size_bytes=size, status=status or EvidenceStatus.REGISTERED,
+            registered_by_id=self.user.id,
+        ))
+
+    def artifact(self, evidence, name, text="", created=None, modified=None, job=None):
+        from app.artifacts.models import Artifact, ArtifactType
+
+        return self._add(Artifact(
+            artifact_id=f"ART-{self._next()}", case_id=self.case.id, evidence_id=evidence.id,
+            examination_job_id=job.id if job else None, artifact_type=ArtifactType.FILE,
+            name=name, content_text=text, created_time=created, modified_time=modified,
+        ))
+
+    def entity(self, artifact, entity_type, value, start=None, end=None):
+        from app.artifacts.models import Entity
+
+        return self._add(Entity(
+            entity_id=f"ENT-{self._next()}", case_id=self.case.id, artifact_id=artifact.id,
+            entity_type=entity_type, value=value, normalized_value=value.lower(),
+            start_offset=start, end_offset=end, extractor="regex",
+        ))
+
+    def relationship(self, left, right, status="pending", score=1.0):
+        import json
+
+        from app.analysis.models import EntityRelationship, RelationshipStatus
+
+        artifacts = sorted({left.artifact_id, right.artifact_id})
+        return self._add(EntityRelationship(
+            case_id=self.case.id,
+            left_type=left.entity_type.value, left_value=left.normalized_value,
+            right_type=right.entity_type.value, right_value=right.normalized_value,
+            status=RelationshipStatus(status), score=score,
+            shared_count=len(artifacts), artifact_ids_json=json.dumps(artifacts),
+        ))
+
+
+@pytest.fixture
+def case_factory(config_home, data_dir):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.config import Config, save_config, set_data_dir
+    from app.db import Base, load_all_models
+
+    save_config(set_data_dir(Config(), data_dir))
+    load_all_models()
+    engine = create_engine(f"sqlite+pysqlite:///{(data_dir / 'case.db').as_posix()}")
+    Base.metadata.create_all(engine)
+    sessions = []
+
+    def build() -> CaseFactory:
+        sessions.append(Session(engine, expire_on_commit=False))
+        return CaseFactory(sessions[-1], data_dir)
+
+    yield build
+    for session in sessions:
+        session.close()
+    engine.dispose()

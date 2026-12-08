@@ -32,7 +32,14 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, joinedload
 
-from app.artifacts.models import Artifact, ArtifactChunk, ArtifactType, IndexStatus
+from app.artifacts.filters import IdentifierFilter
+from app.artifacts.models import (
+    Artifact,
+    ArtifactChunk,
+    ArtifactType,
+    Entity,
+    IndexStatus,
+)
 from app.config import get_config
 
 if TYPE_CHECKING:
@@ -310,6 +317,8 @@ class SearchService:
         self._client: httpx.AsyncClient | None = None
         # Set by hybrid_search when only the keyword half could run.
         self.last_warning: str | None = None
+        # True when the last search stopped at a limit, so more may exist.
+        self.last_capped = False
 
     @property
     def client(self) -> httpx.AsyncClient:
@@ -338,9 +347,12 @@ class SearchService:
         date_from: date | None = None,
         date_to: date | None = None,
         evidence_id: int | None = None,
+        identifier: IdentifierFilter | None = None,
     ) -> list[dict]:
         """List artifacts belonging to evidence that is still in the case."""
         from app.evidence.models import Evidence
+
+        self.last_capped = False
 
         stmt = (
             select(Artifact)
@@ -352,6 +364,10 @@ class SearchService:
                 Evidence.removed_at.is_(None),
             )
         )
+        if identifier is not None:
+            stmt = stmt.where(Artifact.id.in_(
+                self._identifier_artifacts(case_id, identifier)
+            ))
         if evidence_id is not None:
             stmt = stmt.where(Artifact.evidence_id == evidence_id)
         if artifact_type:
@@ -369,6 +385,32 @@ class SearchService:
             {"artifact": artifact, "source": "case listing", "snippet": "", "matched_fields": []}
             for artifact in self.session.execute(stmt).scalars().all()
         ]
+
+    @staticmethod
+    def _identifier_artifacts(case_id: int, identifier: IdentifierFilter):
+        return select(Entity.artifact_id).where(
+            Entity.case_id == case_id,
+            Entity.entity_type == identifier.entity_type,
+            Entity.normalized_value == identifier.normalized_value,
+        )
+
+    def artifact_ids_for_identifier(
+        self, case_id: int, identifier: IdentifierFilter
+    ) -> set[int]:
+        """Files with this stored identifier, from evidence still in the case."""
+        from app.evidence.models import Evidence
+
+        stmt = (
+            select(Artifact.id)
+            .join(Evidence, Artifact.evidence_id == Evidence.id)
+            .where(
+                Artifact.case_id == case_id,
+                Evidence.case_id == case_id,
+                Evidence.removed_at.is_(None),
+                Artifact.id.in_(self._identifier_artifacts(case_id, identifier)),
+            )
+        )
+        return set(self.session.execute(stmt).scalars().all())
 
     def delete_artifact(
         self, case_id: int, artifact_db_id: int, deleted_by
@@ -442,6 +484,7 @@ class SearchService:
         evidence_id: int | None = None,
     ) -> list[dict]:
         """Search with SQLite FTS5, or with a regular expression."""
+        self.last_capped = False
         if regex:
             return await self.regex_search(
                 case_id, query, artifact_type, limit=limit, offset=offset,
@@ -497,6 +540,7 @@ class SearchService:
                 f"Details: {exc.orig}"
             ) from exc
 
+        self.last_capped = len(rows) >= params["limit"]
         terms = query_terms(query)
         # The FTS query returns raw columns; fetch real ORM rows so the detail
         # pane keeps relationships (evidence), enum types and datetimes.
@@ -565,6 +609,7 @@ class SearchService:
         Python. ``scan_limit`` bounds the work; the UI says when a scan was
         capped so a missing hit is never mistaken for an absent one.
         """
+        self.last_capped = False
         try:
             compiled = re.compile(pattern, re.IGNORECASE)
         except re.error as exc:
@@ -628,7 +673,9 @@ class SearchService:
                 })
 
         start = max(0, int(offset))
-        return matches[start:start + max(1, int(limit))]
+        end = start + max(1, int(limit))
+        self.last_capped = len(rows) >= max(1, int(scan_limit)) or len(matches) >= end
+        return matches[start:end]
 
     # ------------------------------------------------------------------
     # Semantic search
@@ -648,6 +695,7 @@ class SearchService:
         Raises SearchError when the search could not run, so that a failure is
         never mistaken for "nothing found".
         """
+        self.last_capped = False
         if not (query or "").strip():
             return []
         try:
@@ -700,7 +748,9 @@ class SearchService:
                 )
 
             best: dict[str, dict] = {}
-            for hit in response.json().get("result", []):
+            hits = response.json().get("result", [])
+            self.last_capped = len(hits) >= search_payload["limit"]
+            for hit in hits:
                 payload = hit.get("payload") or {}
                 artifact_id = payload.get("artifact_id")
                 if not artifact_id:
@@ -716,6 +766,7 @@ class SearchService:
 
             if not best:
                 return []
+            self.last_capped = self.last_capped or len(best) >= max(1, int(limit))
 
             from app.evidence.models import Evidence
 
@@ -796,18 +847,26 @@ class SearchService:
         import asyncio
 
         self.last_warning = None
-        keyword_task = self.keyword_search(
-            case_id, query if keyword_query is None else keyword_query,
-            artifact_type, keyword_limit, regex=regex,
-            date_from=date_from, date_to=date_to, evidence_id=evidence_id,
-        )
+        # Both halves set last_capped, so read each one as soon as it returns.
+        capped: list[bool] = []
+
+        async def keyword() -> list[dict]:
+            results = await self.keyword_search(
+                case_id, query if keyword_query is None else keyword_query,
+                artifact_type, keyword_limit, regex=regex,
+                date_from=date_from, date_to=date_to, evidence_id=evidence_id,
+            )
+            capped.append(self.last_capped)
+            return results
 
         async def semantic_or_warning() -> list[dict]:
             try:
-                return await self.semantic_search(
+                results = await self.semantic_search(
                     case_id, query, artifact_type, semantic_limit,
                     date_from=date_from, date_to=date_to, evidence_id=evidence_id,
                 )
+                capped.append(self.last_capped)
+                return results
             except SearchError as exc:
                 self.last_warning = (
                     f"Semantic search did not run: {exc} "
@@ -816,8 +875,9 @@ class SearchService:
                 return []
 
         keyword_results, semantic_results = await asyncio.gather(
-            keyword_task, semantic_or_warning()
+            keyword(), semantic_or_warning()
         )
+        self.last_capped = any(capped)
 
         merged: dict[str, dict] = {}
         for rank, item in enumerate(keyword_results, start=1):

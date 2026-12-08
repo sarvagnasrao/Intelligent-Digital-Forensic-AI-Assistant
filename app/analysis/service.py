@@ -19,9 +19,10 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.analysis.extractors import (
@@ -32,9 +33,18 @@ from app.analysis.models import (
     AnalysisJob,
     AnalysisJobStatus,
     EntityRelationship,
+    RelationshipKind,
     RelationshipStatus,
 )
-from app.analysis.relationships import RelationshipBuilder, RelationshipSettings
+from app.analysis.relationships import (
+    GENERIC_VALUES,
+    PAIRING_EXCLUDED_TYPES,
+    RelationshipBuilder,
+    RelationshipSettings,
+    _relationship_value,
+    hub_limit,
+)
+from app.artifacts.filters import IdentifierFilter, TimeFilter
 from app.artifacts.models import Artifact, Entity, EntityType, TimelineEvent
 from app.auth.models import User
 from app.auth.service import AuthService
@@ -68,6 +78,44 @@ def _short_id(prefix: str, case_id: int) -> str:
     that churn and still sorts by case.
     """
     return f"{prefix}-{case_id:04d}-{uuid.uuid4().hex[:10]}"
+
+
+@dataclass(frozen=True)
+class MapIdentifier:
+    identifier: IdentifierFilter
+    file_count: int
+    first_seen: datetime | None
+    last_seen: datetime | None
+
+
+@dataclass(frozen=True)
+class MapFile:
+    db_id: int
+    artifact_id: str
+    name: str
+    time: datetime | None
+    mention_line: int | None
+    sha256: str | None
+
+
+@dataclass(frozen=True)
+class MapLink:
+    node: MapIdentifier
+    status: str
+    score: float
+
+
+@dataclass(frozen=True)
+class LinkMap:
+    centre: MapIdentifier
+    files: list[MapFile]
+    more_files: int
+    linked: list[MapLink]
+    more_linked: int
+
+
+MAP_FILES = 8
+MAP_LINKS = 4
 
 
 class AnalysisService:
@@ -728,6 +776,148 @@ class AnalysisService:
             .order_by(files.desc(), value)
             .limit(limit)
         ))
+
+    # ------------------------------------------------------------------
+    # Link map
+    # ------------------------------------------------------------------
+    def link_map(
+        self, case_id: int, field: str = "created", time_filter: TimeFilter | None = None
+    ) -> LinkMap | None:
+        """The identifier in the most files, with its files and linked identifiers.
+
+        ``field`` is the file time shown; a filter brings its own. Whether a
+        value is too common to mean anything is judged over the whole case, so a
+        narrow range cannot promote one.
+        """
+        from app.artifacts.service import SearchService
+        from app.evidence.models import Evidence
+
+        if time_filter is not None:
+            field = time_filter.field
+        time = getattr(Artifact, f"{TimeFilter(field).field}_time")
+
+        def entities(*columns):
+            """Linkable identifiers in files the case still holds."""
+            return (
+                select(*columns)
+                .select_from(Entity)
+                .join(Artifact, Entity.artifact_id == Artifact.id)
+                .join(Evidence, Artifact.evidence_id == Evidence.id)
+                .where(
+                    Entity.case_id == case_id,
+                    Evidence.removed_at.is_(None),
+                    Entity.entity_type.not_in(PAIRING_EXCLUDED_TYPES),
+                    Entity.normalized_value.is_not(None),
+                    Entity.normalized_value.not_in(("", *GENERIC_VALUES)),
+                )
+            )
+
+        files = func.count(func.distinct(Entity.artifact_id))
+        key = (Entity.entity_type, Entity.normalized_value)
+        config = self.config.analysis
+        limit = hub_limit(
+            self.session.scalar(entities(files)) or 0,
+            RelationshipSettings(
+                hub_fraction=config.hub_fraction, hub_min_artifacts=config.hub_min_artifacts
+            ),
+        )
+        hubs = {
+            tuple(row) for row in self.session.execute(
+                entities(*key).group_by(*key).having(files > limit)
+            )
+        }
+        grouped = SearchService._in_time(
+            entities(
+                *key, func.min(Entity.value), files, func.min(time), func.max(time)
+            ).group_by(*key),
+            time_filter,
+        )
+        nodes = [
+            MapIdentifier(IdentifierFilter(kind, value, display), count, first, last)
+            for kind, value, display, count, first, last in self.session.execute(grouped)
+            if (kind, value) not in hubs
+        ]
+        if not nodes:
+            return None
+        centre = min(nodes, key=lambda n: (
+            -n.file_count, n.identifier.normalized_value, n.identifier.entity_type.value
+        ))
+        shown, more_files = self._map_files(case_id, centre.identifier, time, time_filter)
+        linked, more_linked = self._map_links(case_id, centre.identifier, nodes)
+        return LinkMap(centre, shown, more_files, linked, more_linked)
+
+    def _map_files(
+        self, case_id: int, identifier: IdentifierFilter, time, time_filter: TimeFilter | None
+    ) -> tuple[list[MapFile], int]:
+        from app.artifacts.service import SearchService
+        from app.evidence.models import Evidence
+
+        holding = SearchService._identifier_artifacts(case_id, identifier)
+        stmt = (
+            select(Artifact.id, Artifact.artifact_id, Artifact.name, time,
+                   Artifact.content_hash)
+            .join(Evidence, Artifact.evidence_id == Evidence.id)
+            .where(Evidence.removed_at.is_(None), Artifact.id.in_(holding))
+        )
+        rows = sorted(
+            self.session.execute(SearchService._in_time(stmt, time_filter)).all(),
+            key=lambda r: (r[3] is None, r[3] or datetime.min, r[2], r[0]),
+        )
+        shown = rows[:MAP_FILES]
+        lines: dict[int, int] = {}
+        spans = self.session.execute(
+            select(Entity.artifact_id, Entity.value, Entity.start_offset,
+                   Entity.end_offset, Artifact.content_text)
+            .join(Artifact, Entity.artifact_id == Artifact.id)
+            .where(
+                Entity.case_id == case_id,
+                Entity.entity_type == identifier.entity_type,
+                Entity.normalized_value == identifier.normalized_value,
+                Entity.artifact_id.in_([row[0] for row in shown]),
+            )
+            .order_by(Entity.start_offset)
+        )
+        for db_id, value, start, end, text in spans:
+            # A stored offset is only trusted while it still points at the value.
+            if (db_id not in lines and text and start is not None and end is not None
+                    and 0 <= start < end <= len(text) and text[start:end] == value):
+                lines[db_id] = text.count("\n", 0, start) + 1
+        return (
+            [MapFile(r[0], r[1], r[2], r[3], lines.get(r[0]), r[4]) for r in shown],
+            len(rows) - len(shown),
+        )
+
+    def _map_links(
+        self, case_id: int, identifier: IdentifierFilter, nodes: list[MapIdentifier]
+    ) -> tuple[list[MapLink], int]:
+        def side(found: IdentifierFilter) -> tuple[str, str]:
+            kind = found.entity_type.value
+            return kind, _relationship_value(kind, found.normalized_value)
+
+        centre = side(identifier)
+        by_side = {side(node.identifier): node for node in nodes}
+        row = EntityRelationship
+        rows = self.session.scalars(
+            select(row).where(
+                row.case_id == case_id,
+                row.kind == RelationshipKind.SHARED_ENTITY,
+                row.status != RelationshipStatus.REJECTED,
+                or_(
+                    (row.left_type == centre[0]) & (row.left_value == centre[1]),
+                    (row.right_type == centre[0]) & (row.right_value == centre[1]),
+                ),
+                self._active_relationship_condition(case_id),
+            )
+        )
+        links = []
+        for found in rows:
+            left = (found.left_type, found.left_value)
+            other = (found.right_type, found.right_value) if left == centre else left
+            node = by_side.get(other)
+            if node is not None and other != centre:
+                links.append(MapLink(node, found.status.value, found.score))
+        links.sort(key=lambda link: (-link.score, link.node.identifier.normalized_value))
+        return links[:MAP_LINKS], max(0, len(links) - MAP_LINKS)
 
     def list_entities(
         self,

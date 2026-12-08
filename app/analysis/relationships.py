@@ -90,6 +90,11 @@ class RelationshipSettings:
     build_duplicates: bool = True
 
 
+def hub_limit(artifact_total: int, settings: RelationshipSettings) -> int:
+    """The most files a value may be in before it links everything to everything."""
+    return max(settings.hub_min_artifacts, int(artifact_total * settings.hub_fraction))
+
+
 @dataclass
 class RelationshipStats:
     entities: int = 0
@@ -249,11 +254,8 @@ class RelationshipBuilder:
 
         # A value present in most of the case is a hub: it links everything to
         # everything, which hides the specific links that matter.
-        hub_limit = max(
-            self.settings.hub_min_artifacts,
-            int(artifact_total * self.settings.hub_fraction),
-        )
-        hubs = {key for key, ids in per_entity.items() if len(ids) > hub_limit}
+        limit = hub_limit(artifact_total, self.settings)
+        hubs = {key for key, ids in per_entity.items() if len(ids) > limit}
         stats.skipped_hubs = len(hubs)
 
         pair_artifacts: dict[tuple[str, str, str, str, str], set[int]] = {}

@@ -836,6 +836,10 @@ def walk_and_extract_artifacts(
                         raise
                     except (IOError, OSError) as exc:
                         read_error = str(exc)
+                    except Exception as exc:
+                        # Evidence is often damaged or hostile. A parser error
+                        # belongs to this file, not to the whole examination.
+                        read_error = f"Extraction failed: {type(exc).__name__}: {exc}"
 
                 artifact = {
                     "name": name,

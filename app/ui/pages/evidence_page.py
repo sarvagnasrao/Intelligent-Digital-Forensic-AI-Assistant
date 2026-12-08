@@ -2327,10 +2327,11 @@ class EvidencePage(ResponsivePage):
         self._progress.setValue(percent)
 
     def _close_progress(self) -> None:
-        if self._progress is not None:
-            self._progress.close()
-            self._progress.deleteLater()
-            self._progress = None
+        # close() emits canceled, which comes back here; detach first.
+        progress, self._progress = self._progress, None
+        if progress is not None:
+            progress.close()
+            progress.deleteLater()
 
     def _cancel_current_thread(self) -> None:
         """Ask the running worker to stop between items, then close the dialog."""

@@ -135,3 +135,6 @@ vendor/
 AGENTS.local.md
 .DS_Store
 Thumbs.db
+
+# Claude Code personal settings (the shared .claude/settings.json IS committed)
+.claude/settings.local.json

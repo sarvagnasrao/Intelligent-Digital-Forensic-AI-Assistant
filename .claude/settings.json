@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(PYTHONPATH=. venv/bin/python tests/*)",
+      "Bash(PYTHONPATH=. venv/bin/python backend/migrate_all.py)",
+      "Bash(venv/bin/python tests/*)",
+      "Bash(venv/Scripts/python.exe tests/*)",
+      "Bash(npm run build)",
+      "Bash(npm run dev)",
+      "Bash(npm install)",
+      "Bash(npm ci)",
+      "Bash(ollama list)",
+      "Bash(ollama ps)",
+      "Bash(curl -s http://localhost:8000/api/status)",
+      "Bash(curl -s http://localhost:8000/api/health)",
+      "Bash(git status)",
+      "Bash(git diff *)",
+      "Bash(git log *)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.local)",
+      "Read(./data/**)",
+      "Read(./vendor/**)",
+      "Read(./InputFiles/**)",
+      "Bash(rm -rf data*)",
+      "Bash(git add -A*)",
+      "Bash(git add .)"
+    ]
+  }
+}

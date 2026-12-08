@@ -233,6 +233,13 @@ class RecordCustodyDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
 
+    def accept(self) -> None:
+        # Checked here so the dialog, and what was typed into it, stays open.
+        if not self.description_edit.toPlainText().strip():
+            QMessageBox.warning(self, "Description required", "Describe the custody event before saving.")
+            return
+        super().accept()
+
     def get_data(self) -> dict:
         return {
             "evidence_id": self.evidence_combo.currentData(),
@@ -595,9 +602,6 @@ class AuditPage(ResponsivePage):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         data = dialog.get_data()
-        if not data["description"]:
-            QMessageBox.warning(self, "Description required", "Describe the custody event before saving.")
-            return
 
         user_id = None
         if self.nav is not None and callable(getattr(self.nav, "get_current_user", None)):

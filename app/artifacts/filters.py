@@ -1,7 +1,9 @@
-"""The identifier filter and the line above the result list."""
+"""The identifier and time filters, and the line above the result list."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Literal
 
 from app.artifacts.models import EntityType
 
@@ -11,6 +13,36 @@ class IdentifierFilter:
     entity_type: EntityType
     normalized_value: str
     display: str
+
+
+@dataclass(frozen=True)
+class TimeFilter:
+    """Files whose created or modified time is in a range, or is missing.
+
+    ``start`` and ``end`` are aware and inclusive to the second. ``undated``
+    ignores them and selects files without that time.
+    """
+
+    field: Literal["created", "modified"] = "created"
+    start: datetime | None = None
+    end: datetime | None = None
+    undated: bool = False
+
+    def __post_init__(self):
+        # The field name goes into SQL, so only these two exist.
+        if self.field not in ("created", "modified"):
+            raise ValueError("A time filter is on created or modified")
+
+    def sql_bounds(self) -> tuple[str | None, str | None]:
+        """The bounds in the text form SQLite stores: UTC without an offset."""
+
+        def stored(value: datetime | None, fraction: str) -> str | None:
+            if value is None:
+                return None
+            return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S") + fraction
+
+        # No fraction on the start, so a value stored without one still matches.
+        return stored(self.start, ""), stored(self.end, ".999999")
 
 
 def headline(

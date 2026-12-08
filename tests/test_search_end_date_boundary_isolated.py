@@ -1,11 +1,12 @@
 """Inclusive end-date filtering across case inventory and search modes."""
 
 import asyncio
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
+from app.artifacts.filters import TimeFilter
 from app.artifacts.models import Artifact, ArtifactType
 from app.artifacts.service import SearchService
 from app.auth.models import Case, User
@@ -64,13 +65,13 @@ def test_end_date_includes_last_microsecond_but_not_next_day(tmp_path, config_ho
             )
         session.commit()
         service = SearchService(session)
-        end = date(2024, 5, 1)
-        results = [service.list_case_artifacts(case.id, date_to=end, evidence_id=evidence.id)]
+        end = TimeFilter("created", end=datetime(2024, 5, 1, 23, 59, 59, tzinfo=UTC))
+        results = [service.list_case_artifacts(case.id, time_filter=end, evidence_id=evidence.id)]
         for regex in (False, True):
             results.append(
                 asyncio.run(
                     service.keyword_search(
-                        case.id, "needle", date_to=end, evidence_id=evidence.id, regex=regex
+                        case.id, "needle", time_filter=end, evidence_id=evidence.id, regex=regex
                     )
                 )
             )

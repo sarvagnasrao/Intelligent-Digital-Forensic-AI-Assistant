@@ -1,8 +1,9 @@
 """Content filtering is a UI-only subset, never a change to search semantics."""
-from datetime import date, datetime
+from datetime import datetime
 
 import pytest
 
+from app.artifacts.filters import TimeFilter
 from app.artifacts.models import Artifact, ArtifactType, IndexStatus
 from app.ui.base import CaseContext
 from app.ui.pages.artifacts_search_page import (
@@ -85,17 +86,17 @@ def test_search_keeps_query_ranking_metadata_and_discloses_limits(qt_app, mode):
     page = ArtifactsSearchPage()
     try:
         page.content_filter.setCurrentIndex(page.content_filter.findData("with_text"))
+        chosen = TimeFilter("modified", undated=True)
         worker = SearchWorker(
             Search(), 7, '"exact phrase" OR prefix*', mode, ArtifactType.FILE,
-            date(2020, 1, 1), date(2020, 1, 3), regex=True, evidence_id=9,
+            chosen, regex=True, evidence_id=9,
         )
         worker.finished.connect(page._on_search_finished)
         worker.run()
         args, kwargs = calls[0]
         assert args == (7, '"exact phrase" OR prefix*', ArtifactType.FILE)
         assert kwargs["evidence_id"] == 9
-        assert kwargs["date_from"] == date(2020, 1, 1)
-        assert kwargs["date_to"] == date(2020, 1, 3)
+        assert kwargs["time_filter"] is chosen
         assert ("regex" in kwargs) is (mode != "Semantic")
         assert page.table_model._search_results == [rows[0], rows[2]]
         assert page.table_model._search_results[0]["artifact"] is rows[0]["artifact"]

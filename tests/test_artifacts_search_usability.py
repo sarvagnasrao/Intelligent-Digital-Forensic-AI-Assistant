@@ -21,8 +21,9 @@ def test_custom_dates_allow_old_and_future_evidence(qt_app):
     page.date_preset.setCurrentIndex(page.date_preset.findData("custom"))
     page.date_from.setDate(QDate(1985, 1, 2))
     page.date_to.setDate(QDate(2100, 3, 4))
-    assert page._date_range() == (date(1985, 1, 2), date(2100, 3, 4))
-    assert "creation date" in page.date_preset.toolTip()
+    chosen = page.time_filter()
+    assert (chosen.start.date(), chosen.end.date()) == (date(1985, 1, 2), date(2100, 3, 4))
+    assert "created or modified" in page.date_preset.toolTip()
     page.close()
 
 

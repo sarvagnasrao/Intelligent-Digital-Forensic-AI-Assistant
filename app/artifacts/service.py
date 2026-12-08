@@ -24,15 +24,15 @@ import logging
 import re
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import httpx
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import String, delete, func, select, text, type_coerce
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, joinedload
 
-from app.artifacts.filters import IdentifierFilter
+from app.artifacts.filters import IdentifierFilter, TimeFilter
 from app.artifacts.models import (
     Artifact,
     ArtifactChunk,
@@ -345,8 +345,7 @@ class SearchService:
         self,
         case_id: int,
         artifact_type: ArtifactType | None = None,
-        date_from: date | None = None,
-        date_to: date | None = None,
+        time_filter: TimeFilter | None = None,
         evidence_id: int | None = None,
         identifier: IdentifierFilter | None = None,
     ) -> list[dict]:
@@ -373,19 +372,26 @@ class SearchService:
             stmt = stmt.where(Artifact.evidence_id == evidence_id)
         if artifact_type:
             stmt = stmt.where(Artifact.artifact_type == artifact_type)
-        if date_from:
-            stmt = stmt.where(Artifact.created_time >= datetime.combine(
-                date_from, datetime.min.time(), tzinfo=UTC
-            ))
-        if date_to:
-            stmt = stmt.where(Artifact.created_time <= datetime.combine(
-                date_to, datetime.max.time(), tzinfo=UTC
-            ))
+        stmt = self._in_time(stmt, time_filter)
         stmt = stmt.order_by(Artifact.name.collate("NOCASE"), Artifact.id)
         return [
             {"artifact": artifact, "source": "case listing", "snippet": "", "matched_fields": []}
             for artifact in self.session.execute(stmt).scalars().all()
         ]
+
+    @staticmethod
+    def _in_time(stmt, time_filter: TimeFilter | None):
+        if time_filter is None:
+            return stmt
+        column = type_coerce(getattr(Artifact, f"{time_filter.field}_time"), String)
+        if time_filter.undated:
+            return stmt.where(column.is_(None))
+        start, end = time_filter.sql_bounds()
+        if start:
+            stmt = stmt.where(column >= start)
+        if end:
+            stmt = stmt.where(column <= end)
+        return stmt
 
     @staticmethod
     def _identifier_artifacts(case_id: int, identifier: IdentifierFilter):
@@ -524,8 +530,7 @@ class SearchService:
         artifact_type: ArtifactType | None = None,
         limit: int = 50,
         offset: int = 0,
-        date_from: date | None = None,
-        date_to: date | None = None,
+        time_filter: TimeFilter | None = None,
         regex: bool = False,
         evidence_id: int | None = None,
     ) -> list[dict]:
@@ -534,7 +539,7 @@ class SearchService:
         if regex:
             return await self.regex_search(
                 case_id, query, artifact_type, limit=limit, offset=offset,
-                date_from=date_from, date_to=date_to, evidence_id=evidence_id,
+                time_filter=time_filter, evidence_id=evidence_id,
             )
 
         fts_query = build_fts_query(query)
@@ -568,12 +573,18 @@ class SearchService:
             # The column stores the enum name (DOCUMENT), not its value.
             params["artifact_type"] = getattr(artifact_type, "name", str(artifact_type))
 
-        if date_from:
-            sql += " AND date(a.created_time) >= :date_from"
-            params["date_from"] = date_from.isoformat()
-        if date_to:
-            sql += " AND date(a.created_time) <= :date_to"
-            params["date_to"] = date_to.isoformat()
+        if time_filter is not None:
+            column = f"a.{time_filter.field}_time"
+            if time_filter.undated:
+                sql += f" AND {column} IS NULL"
+            else:
+                start, end = time_filter.sql_bounds()
+                if start:
+                    sql += f" AND {column} >= :start"
+                    params["start"] = start
+                if end:
+                    sql += f" AND {column} <= :end"
+                    params["end"] = end
 
         sql += " ORDER BY rank LIMIT :limit OFFSET :offset"
 
@@ -644,8 +655,7 @@ class SearchService:
         artifact_type: ArtifactType | None = None,
         limit: int = 50,
         offset: int = 0,
-        date_from: date | None = None,
-        date_to: date | None = None,
+        time_filter: TimeFilter | None = None,
         scan_limit: int = REGEX_SCAN_LIMIT,
         evidence_id: int | None = None,
     ) -> list[dict]:
@@ -677,14 +687,7 @@ class SearchService:
             stmt = stmt.where(Artifact.evidence_id == evidence_id)
         if artifact_type:
             stmt = stmt.where(Artifact.artifact_type == artifact_type)
-        if date_from:
-            stmt = stmt.where(Artifact.created_time >= datetime.combine(
-                date_from, datetime.min.time(), tzinfo=UTC
-            ))
-        if date_to:
-            stmt = stmt.where(Artifact.created_time <= datetime.combine(
-                date_to, datetime.max.time(), tzinfo=UTC
-            ))
+        stmt = self._in_time(stmt, time_filter)
         stmt = stmt.order_by(Artifact.id).limit(max(1, int(scan_limit)))
         rows = list(self.session.execute(stmt).scalars().all())
 
@@ -732,8 +735,7 @@ class SearchService:
         query: str,
         artifact_type: ArtifactType | None = None,
         limit: int = 20,
-        date_from: date | None = None,
-        date_to: date | None = None,
+        time_filter: TimeFilter | None = None,
         evidence_id: int | None = None,
     ) -> list[dict]:
         """Search Qdrant chunk vectors and collapse hits to one row per file.
@@ -830,6 +832,10 @@ class SearchService:
             )
             if evidence_id is not None:
                 stmt = stmt.where(Artifact.evidence_id == evidence_id)
+            if time_filter is not None:
+                # Applied to the hits Qdrant returned, after its limit.
+                stmt = self._in_time(stmt, time_filter)
+                self.last_capped = True
             by_id = {
                 artifact.artifact_id: artifact
                 for artifact in self.session.execute(stmt).scalars().all()
@@ -839,13 +845,6 @@ class SearchService:
             for artifact_id, hit in best.items():
                 artifact = by_id.get(artifact_id)
                 if artifact is None:
-                    continue
-                created_date = (
-                    artifact.created_time.date() if artifact.created_time else None
-                )
-                if date_from and (created_date is None or created_date < date_from):
-                    continue
-                if date_to and (created_date is None or created_date > date_to):
                     continue
                 results.append({
                     "artifact": artifact,
@@ -878,8 +877,7 @@ class SearchService:
         keyword_limit: int = 50,
         semantic_limit: int = 20,
         rrf_k: int = 60,
-        date_from: date | None = None,
-        date_to: date | None = None,
+        time_filter: TimeFilter | None = None,
         regex: bool = False,
         evidence_id: int | None = None,
         keyword_query: str | None = None,
@@ -900,7 +898,7 @@ class SearchService:
             results = await self.keyword_search(
                 case_id, query if keyword_query is None else keyword_query,
                 artifact_type, keyword_limit, regex=regex,
-                date_from=date_from, date_to=date_to, evidence_id=evidence_id,
+                time_filter=time_filter, evidence_id=evidence_id,
             )
             capped.append(self.last_capped)
             return results
@@ -909,7 +907,7 @@ class SearchService:
             try:
                 results = await self.semantic_search(
                     case_id, query, artifact_type, semantic_limit,
-                    date_from=date_from, date_to=date_to, evidence_id=evidence_id,
+                    time_filter=time_filter, evidence_id=evidence_id,
                 )
                 capped.append(self.last_capped)
                 return results

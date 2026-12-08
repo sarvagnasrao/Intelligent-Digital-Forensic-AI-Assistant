@@ -10,12 +10,24 @@ import re
 import shutil
 import subprocess
 import tempfile
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import httpx
-from PySide6.QtCore import QDate, QObject, QPointF, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import (
+    QDate,
+    QDateTime,
+    QObject,
+    QPointF,
+    Qt,
+    QThread,
+    QTime,
+    QTimer,
+    QUrl,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import (
     QDesktopServices,
     QFont,
@@ -35,7 +47,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QDateEdit,
+    QDateTimeEdit,
     QDialog,
     QFrame,
     QGridLayout,
@@ -62,7 +74,7 @@ from PySide6.QtWidgets import (
 )
 from sqlalchemy.orm import Session
 
-from app.artifacts.filters import IdentifierFilter, headline
+from app.artifacts.filters import IdentifierFilter, TimeFilter, headline
 from app.artifacts.models import Artifact, ArtifactType
 from app.artifacts.service import make_snippet
 from app.audit.service import AuditService
@@ -71,7 +83,7 @@ from app.ui import qt_threads
 from app.ui.base import CaseContext, ElidedLabel, ResponsivePage, fit_columns
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
-from app.util.time import format_local, format_local_date
+from app.util.time import format_local, format_local_date, from_local, to_local
 
 
 def _enum_value(value) -> str:
@@ -761,7 +773,7 @@ class SearchWorker(QObject):
 
     def __init__(self, search_service: "SearchService", case_id: int, query: str, 
                  mode: str, artifact_type: ArtifactType | None,
-                 date_from: date | None = None, date_to: date | None = None,
+                 time_filter: TimeFilter | None = None,
                  regex: bool = False, evidence_id: int | None = None):
         super().__init__()
         self.search_service = search_service
@@ -769,8 +781,7 @@ class SearchWorker(QObject):
         self.query = query
         self.mode = mode
         self.artifact_type = artifact_type
-        self.date_from = date_from
-        self.date_to = date_to
+        self.time_filter = time_filter
         self.regex = regex
         self.evidence_id = evidence_id
 
@@ -784,7 +795,7 @@ class SearchWorker(QObject):
                 results = loop.run_until_complete(
                     self.search_service.keyword_search(
                         self.case_id, self.query, self.artifact_type,
-                        date_from=self.date_from, date_to=self.date_to,
+                        time_filter=self.time_filter,
                         regex=self.regex, evidence_id=self.evidence_id,
                     )
                 )
@@ -792,7 +803,7 @@ class SearchWorker(QObject):
                 results = loop.run_until_complete(
                     self.search_service.semantic_search(
                         self.case_id, self.query, self.artifact_type,
-                        date_from=self.date_from, date_to=self.date_to,
+                        time_filter=self.time_filter,
                         evidence_id=self.evidence_id,
                     )
                 )
@@ -800,7 +811,7 @@ class SearchWorker(QObject):
                 results = loop.run_until_complete(
                     self.search_service.hybrid_search(
                         self.case_id, self.query, self.artifact_type,
-                        date_from=self.date_from, date_to=self.date_to,
+                        time_filter=self.time_filter,
                         regex=self.regex, evidence_id=self.evidence_id,
                     )
                 )
@@ -922,7 +933,9 @@ class ArtifactsSearchPage(ResponsivePage):
         ("Last 90 days", "last90"),
         ("This year", "year"),
         ("Custom range", "custom"),
+        ("No date", "undated"),
     )
+    time_filter_changed = Signal(object)  # TimeFilter or None, from the date chip
 
     def __init__(self, parent: QWidget | None = None, nav=None):
         super().__init__(parent=parent)
@@ -1019,13 +1032,21 @@ class ArtifactsSearchPage(ResponsivePage):
         # Default to an explicit no-date-limit state rather than displaying a
         # misleading sentinel such as 2000-01-01.
         self.date_preset = QComboBox()
-        self.date_preset.setAccessibleName("Created date")
+        self.date_preset.setAccessibleName("Date range")
         self.date_preset.setToolTip(
-            "Filter by the artifact's creation date; artifacts without a creation date are excluded."
+            "Filter by the file's created or modified time. Files without that time "
+            "are left out; choose No date to list them."
         )
         for label, key in self.DATE_PRESETS:
             self.date_preset.addItem(label, key)
         filter_row.addWidget(self.date_preset)
+        self.date_field = QComboBox()
+        self.date_field.setAccessibleName("Which time to filter")
+        self.date_field.addItem("Created", "created")
+        self.date_field.addItem("Modified", "modified")
+        self.date_field.setProperty("chip", True)
+        self.date_field.hide()
+        filter_row.addWidget(self.date_field)
 
         self.identifier_chip = QPushButton("")
         self.identifier_chip.setToolTip("Remove this filter")
@@ -1053,18 +1074,18 @@ class ArtifactsSearchPage(ResponsivePage):
         self.custom_range = QWidget()
         custom_row = QHBoxLayout(self.custom_range)
         custom_row.setContentsMargins(0, 0, 0, 0)
-        self.date_from = QDateEdit()
-        self.date_to = QDateEdit()
+        self.date_from = QDateTimeEdit()
+        self.date_to = QDateTimeEdit()
         for picker in (self.date_from, self.date_to):
-            picker.setDisplayFormat("yyyy-MM-dd")
+            picker.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
             picker.setCalendarPopup(True)
             # Evidence timestamps can predate 2000 or be in the future when
             # a device clock was incorrect. Do not silently exclude them.
             picker.setMinimumDate(QDate(1752, 9, 14))
             picker.setMaximumDate(QDate(9999, 12, 31))
         today = QDate.currentDate()
-        self.date_from.setDate(today.addDays(-29))
-        self.date_to.setDate(today)
+        self.date_from.setDateTime(QDateTime(today.addDays(-29), QTime(0, 0, 0)))
+        self.date_to.setDateTime(QDateTime(today, QTime(23, 59, 59)))
         custom_row.addWidget(QLabel("From:"))
         custom_row.addWidget(self.date_from)
         custom_row.addWidget(QLabel("To:"))
@@ -1127,7 +1148,10 @@ class ArtifactsSearchPage(ResponsivePage):
         index_actions.addWidget(self.rebuild_index_btn)
         index_actions.addStretch()
         layout.addWidget(self.index_options)
-        self.date_preset.currentIndexChanged.connect(self._on_date_preset_changed)
+        self.date_preset.currentIndexChanged.connect(self._on_date_changed)
+        self.date_field.currentIndexChanged.connect(self._on_date_changed)
+        self.date_from.dateTimeChanged.connect(self._on_date_changed)
+        self.date_to.dateTimeChanged.connect(self._on_date_changed)
         self.mode_tabs.currentChanged.connect(
             lambda index: self.regex_check.setEnabled(index != 1)
         )
@@ -1253,44 +1277,86 @@ class ArtifactsSearchPage(ResponsivePage):
         for thread in list(self._open_threads):
             qt_threads.stop(thread, wait_ms=1000)
 
-    def _on_date_preset_changed(self, *_args):
-        self.custom_range.setVisible(self.date_preset.currentData() == "custom")
-
-    def _date_range(self) -> tuple[date | None, date | None]:
+    def _show_date_controls(self) -> None:
         key = self.date_preset.currentData()
-        today = QDate.currentDate()
-        if key == "today":
-            return today.toPython(), today.toPython()
-        if key == "last7":
-            return today.addDays(-6).toPython(), today.toPython()
-        if key == "last30":
-            return today.addDays(-29).toPython(), today.toPython()
-        if key == "last90":
-            return today.addDays(-89).toPython(), today.toPython()
-        if key == "year":
-            return date(today.year(), 1, 1), today.toPython()
-        if key == "custom":
-            start, end = self.date_from.date().toPython(), self.date_to.date().toPython()
-            return (end, start) if start > end else (start, end)
-        return None, None
+        self.custom_range.setVisible(key == "custom")
+        self.date_field.setVisible(key != "any")
 
-    def _filter_results_by_date(self, results: list[dict]) -> list[dict]:
-        start, end = self._date_range()
-        if start is None and end is None:
-            return results
-        filtered = []
-        for item in results:
-            artifact = item.get("artifact")
-            created = getattr(artifact, "created_time", None)
-            created_date = created.date() if created is not None else None
-            if created_date is None:
-                continue
-            if start is not None and created_date < start:
-                continue
-            if end is not None and created_date > end:
-                continue
-            filtered.append(item)
-        return filtered
+    def _on_date_changed(self, *_args):
+        self._show_date_controls()
+        self.time_filter_changed.emit(self.time_filter())
+        self._apply_time_filter()
+
+    def _apply_time_filter(self) -> None:
+        if not self.search_service or not self.case_context:
+            return
+        searching = bool(self._last_search_query)
+        self._invalidate_search()
+        if not (searching and self.query_edit.text().strip()):
+            self._load_case_artifacts()
+        elif self._search_active:
+            self._rerun_pending = True
+        else:
+            self._on_search()
+
+    def time_filter(self) -> TimeFilter | None:
+        """What the date chip is set to, in local days and times."""
+        key = self.date_preset.currentData()
+        field = self.date_field.currentData()
+        if key == "any":
+            return None
+        if key == "undated":
+            return TimeFilter(field, undated=True)
+        if key == "custom":
+            start, end = sorted(
+                datetime.combine(
+                    picker.date().toPython(), picker.time().toPython().replace(microsecond=0)
+                )
+                for picker in (self.date_from, self.date_to)
+            )
+        else:
+            today = QDate.currentDate().toPython()
+            first = {
+                "today": today,
+                "last7": today - timedelta(days=6),
+                "last30": today - timedelta(days=29),
+                "last90": today - timedelta(days=89),
+                "year": date(today.year, 1, 1),
+            }[key]
+            start = datetime.combine(first, time.min)
+            end = datetime.combine(today, time(23, 59, 59))
+        return TimeFilter(field, from_local(start), from_local(end))
+
+    def set_time_filter(self, time_filter: TimeFilter | None) -> None:
+        """Show and apply a range chosen elsewhere, without announcing it back."""
+        if time_filter == self.time_filter():
+            return
+        self._show_time_filter(time_filter)
+        self._apply_time_filter()
+
+    def _show_time_filter(self, time_filter: TimeFilter | None) -> None:
+        controls = (self.date_preset, self.date_field, self.date_from, self.date_to)
+        for control in controls:
+            control.blockSignals(True)
+        if time_filter is None:
+            key = "any"
+        else:
+            key = "undated" if time_filter.undated else "custom"
+            self.date_field.setCurrentIndex(self.date_field.findData(time_filter.field))
+            if key == "custom":
+                for picker, value, open_end in (
+                    (self.date_from, time_filter.start, datetime(1752, 9, 14)),
+                    (self.date_to, time_filter.end, datetime(9999, 12, 31, 23, 59, 59)),
+                ):
+                    wall = to_local(value) if value else open_end
+                    picker.setDateTime(QDateTime(
+                        QDate(wall.year, wall.month, wall.day),
+                        QTime(wall.hour, wall.minute, wall.second),
+                    ))
+        self.date_preset.setCurrentIndex(self.date_preset.findData(key))
+        for control in controls:
+            control.blockSignals(False)
+        self._show_date_controls()
 
     def _filter_results_by_content(self, results: list[dict]) -> list[dict]:
         mode = self.content_filter.currentData()
@@ -1332,12 +1398,11 @@ class ArtifactsSearchPage(ResponsivePage):
             ArtifactType(self.type_filter.currentText())
             if self.type_filter.currentIndex() > 0 else None
         )
-        date_from, date_to = self._date_range()
         identifier = self._identifier
         extra = {"identifier": identifier} if identifier else {}
         try:
             results = self.search_service.list_case_artifacts(
-                self.case_context.case_id, artifact_type, date_from, date_to,
+                self.case_context.case_id, artifact_type, self.time_filter(),
                 evidence_id=self.evidence_filter.currentData(), **extra,
             )
         except Exception as exc:
@@ -1437,7 +1502,10 @@ class ArtifactsSearchPage(ResponsivePage):
         self.type_filter.setCurrentIndex(0)
         self.content_filter.setCurrentIndex(0)
         self.evidence_filter.setCurrentIndex(0)
-        self.date_preset.setCurrentIndex(0)
+        had_range = self.time_filter() is not None
+        self._show_time_filter(None)
+        if had_range:
+            self.time_filter_changed.emit(None)
         self.regex_check.setChecked(False)
         self._last_search_query = ""
 
@@ -1469,7 +1537,7 @@ class ArtifactsSearchPage(ResponsivePage):
         if self.type_filter.currentIndex() > 0:
             artifact_type = ArtifactType(self.type_filter.currentText())
 
-        date_from, date_to = self._date_range()
+        time_filter = self.time_filter()
         self._active_regex = self.regex_check.isChecked() and mode != "Semantic"
         self._active_identifier = self._identifier
         self._active_narrowed = self._is_narrowed()
@@ -1483,8 +1551,15 @@ class ArtifactsSearchPage(ResponsivePage):
                 "query": query,
                 "mode": mode,
                 "type": artifact_type.value if artifact_type else None,
-                "date_from": date_from.isoformat() if date_from else None,
-                "date_to": date_to.isoformat() if date_to else None,
+                "field": time_filter.field if time_filter else None,
+                "start": (
+                    time_filter.start.isoformat()
+                    if time_filter and time_filter.start else None
+                ),
+                "end": (
+                    time_filter.end.isoformat() if time_filter and time_filter.end else None
+                ),
+                "undated": bool(time_filter and time_filter.undated),
                 "regex": self._active_regex,
                 "evidence_id": self.evidence_filter.currentData(),
                 "identifier": (
@@ -1507,8 +1582,7 @@ class ArtifactsSearchPage(ResponsivePage):
             query, 
             mode, 
             artifact_type,
-            date_from,
-            date_to,
+            time_filter,
             regex=self._active_regex,
             evidence_id=self.evidence_filter.currentData(),
         )
@@ -1591,7 +1665,6 @@ class ArtifactsSearchPage(ResponsivePage):
 
     def _on_search_finished(self, results: list[dict]):
         self.progress_bar.hide()
-        results = self._filter_results_by_date(results)
         identifier = getattr(self, "_active_identifier", None)
         if identifier:
             ids = self.search_service.artifact_ids_for_identifier(

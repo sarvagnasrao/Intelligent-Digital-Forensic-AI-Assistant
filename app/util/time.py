@@ -50,6 +50,11 @@ def to_local(dt: datetime | None) -> datetime | None:
     return dt.astimezone(_tz())
 
 
+def from_local(wall: datetime) -> datetime:
+    """Read a wall-clock time typed or picked on screen as local time."""
+    return wall.replace(tzinfo=_tz())
+
+
 def format_local(dt: datetime | None, fmt: str = "%H:%M:%S") -> str:
     """Format a datetime in the local time zone, or ``""`` when ``None``."""
     local = to_local(dt)

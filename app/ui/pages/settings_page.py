@@ -1893,6 +1893,7 @@ class SettingsPage(ResponsivePage):
             progress.close()
 
         self._load_current_settings()
+        self._refresh_paths()
         QMessageBox.information(
             self,
             "Data folder changed",

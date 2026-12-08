@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import secrets
 import shutil
+import sqlite3
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
@@ -134,6 +135,32 @@ def _copy_tree(source: Path, destination: Path, progress: ProgressCallback | Non
         staging.replace(destination)
 
 
+def _repoint(database: Path, moves: list[tuple[str, str, Path, Path]]) -> None:
+    """Rewrite current file locations that sit under a folder that was copied.
+
+    Custody events are left alone: they record where a file was at the time.
+    """
+    connection = sqlite3.connect(str(database))
+    try:
+        with connection:
+            tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master")}
+            for table, column, old_root, new_root in moves:
+                if table not in tables:
+                    continue
+                rows = connection.execute(
+                    f"SELECT rowid, {column} FROM {table} WHERE {column} IS NOT NULL"
+                ).fetchall()
+                for rowid, value in rows:
+                    path = Path(value)
+                    if path.is_relative_to(old_root):
+                        connection.execute(
+                            f"UPDATE {table} SET {column} = ? WHERE rowid = ?",
+                            (str(new_root / path.relative_to(old_root)), rowid),
+                        )
+    finally:
+        connection.close()
+
+
 def apply_data_dir(
     config: Config,
     path: str | Path,
@@ -148,19 +175,41 @@ def apply_data_dir(
     target = Path(path).expanduser()
 
     if mode == MODE_MOVE:
+        source = Path(config.app.data_dir)
         source_cases = Path(config.worker.evidence_root_windows)
         source_db = database_path(config)
         target.mkdir(parents=True, exist_ok=True)
 
         new_db = target / "idfa.db"
-        if source_db.exists() and source_db.resolve() != new_db.resolve():
-            if progress:
-                progress(0, "Copying database")
-            copy_sqlite_database(source_db, new_db)
+        copy_database = source_db.exists() and source_db.resolve() != new_db.resolve()
+        if copy_database and new_db.exists():
+            raise ValueError(
+                "That folder already holds an IDFA database. Choose an empty folder, "
+                "or use the data already there."
+            )
 
-        new_cases = target / "cases"
-        if source_cases.exists() and source_cases.resolve() != new_cases.resolve():
-            _copy_tree(source_cases, new_cases, progress)
+        # Files first, database last: a failed copy can simply be tried again.
+        folders = {
+            "cases": source_cases,
+            "reports": source / "reports",
+            "report_templates": source / "report_templates",
+        }
+        for name, folder in folders.items():
+            new_folder = target / name
+            if folder.exists() and folder.resolve() != new_folder.resolve():
+                _copy_tree(folder, new_folder, progress)
+
+        if copy_database:
+            if progress:
+                progress(99, "Copying database")
+            copy_sqlite_database(source_db, new_db)
+            _repoint(
+                new_db,
+                [
+                    ("evidence", "stored_path", source_cases, target / "cases"),
+                    ("reports", "file_path", source / "reports", target / "reports"),
+                ],
+            )
 
     set_data_dir(config, target)
     ensure_data_dirs(config)

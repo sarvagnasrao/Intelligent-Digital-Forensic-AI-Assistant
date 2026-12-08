@@ -615,15 +615,15 @@ class ReportWorker(QObject):
         self.generated_by_name = generated_by_name
 
     def run(self) -> None:
-        from types import SimpleNamespace
-
+        from app.auth.models import User
         from app.db.session import get_session_factory
         from app.reports.service import ReportService
 
         session = get_session_factory()()
         try:
             service = ReportService(session)
-            examiner = SimpleNamespace(id=self.generated_by_id, full_name=self.generated_by_name)
+            # The permission check needs the real account (role, active flag).
+            examiner = session.get(User, self.generated_by_id)
             report = service.generate_report(
                 case_id=self.case_id,
                 title=self.title,
@@ -646,8 +646,9 @@ class ReportWorker(QObject):
 
 
 class ReportsPage(ResponsivePage):
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None, nav=None):
         super().__init__(parent=parent)
+        self.nav = nav
         self.case_context: CaseContext | None = None
         self.report_service: "ReportService | None" = None
         self.current_user: "User | None" = None
@@ -771,28 +772,38 @@ class ReportsPage(ResponsivePage):
     def set_report_service(self, service: "ReportService", current_user: "User"):
         self.report_service = service
         self.current_user = current_user
+        self._remember_user(current_user)
+        self._refresh_template_label()
+        self.refresh()
+
+    def _remember_user(self, user: "User") -> None:
         try:
-            self.current_user_id = int(getattr(current_user, "id", 1) or 1)
+            self.current_user_id = int(getattr(user, "id", 1) or 1)
         except Exception:
             self.current_user_id = 1
         try:
             self.current_user_name = (
-                str(getattr(current_user, "full_name", "") or "")
-                or str(getattr(current_user, "username", "") or "")
+                str(getattr(user, "full_name", "") or "")
+                or str(getattr(user, "username", "") or "")
                 or "Investigator"
             )
         except Exception:
             self.current_user_name = "Investigator"
-        self._refresh_template_label()
-        self.refresh()
+
+    def _active_user(self) -> "User | None":
+        """Whoever is signed in now.
+
+        The service is wired once per window, so the user handed over then is
+        stale after a logout.
+        """
+        getter = getattr(getattr(self, "nav", None), "get_current_user", None)
+        if callable(getter):
+            return getter()
+        return self.current_user
 
     def _require_writer(self) -> User | None:
         """Check if current user has write permissions. Returns user if allowed, None if denied."""
-        # ReportsPage receives current_user via set_report_service; fallback to nav if available
-        user = getattr(self, "current_user", None)
-        if user is None:
-            getter = getattr(self.nav, "get_current_user", None) if hasattr(self, "nav") else None
-            user = getter() if callable(getter) else None
+        user = self._active_user()
         if user is None:
             QMessageBox.warning(self, "No User", "Could not identify the signed-in user")
             return None
@@ -858,6 +869,7 @@ class ReportsPage(ResponsivePage):
         user = self._require_writer()
         if user is None:
             return
+        self._remember_user(user)
         if not self.case_context or not self.report_service or not self.current_user:
             QMessageBox.warning(self, "Not Ready", "Report service not available")
             return

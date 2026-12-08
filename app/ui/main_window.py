@@ -402,7 +402,7 @@ class CaseShell(QWidget):
         self.ai_page = AIAnalysisPage(nav=self)
         self.entities_page = EntitiesTimelinePage()
         self.findings_page = FindingsPage(nav=self)
-        self.reports_page = ReportsPage()
+        self.reports_page = ReportsPage(nav=self)
         self.audit_page = AuditPage(nav=self)
 
         pages = [

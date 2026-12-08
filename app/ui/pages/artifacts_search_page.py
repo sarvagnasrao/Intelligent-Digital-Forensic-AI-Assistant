@@ -1218,7 +1218,8 @@ class ArtifactsSearchPage(ResponsivePage):
             return
         self._search_active = True
         self._search_generation += 1
-        generation = self._search_generation
+        # One search runs at a time, so the page can remember which it is.
+        self._active_generation = self._search_generation
         self._last_search_query = query
 
         mode_idx = self.mode_tabs.currentIndex()
@@ -1251,8 +1252,9 @@ class ArtifactsSearchPage(ResponsivePage):
         )
         self._worker.moveToThread(self._worker_thread)
         self._worker_thread.started.connect(self._worker.run)
-        self._worker.finished.connect(lambda results: self._deliver_search_results(generation, results))
-        self._worker.error.connect(lambda error: self._deliver_search_error(generation, error))
+        # Bound methods, not lambdas: Qt queues these onto the GUI thread.
+        self._worker.finished.connect(self._deliver_search_results)
+        self._worker.error.connect(self._deliver_search_error)
         self._worker.finished.connect(self._worker_thread.quit)
         self._worker.finished.connect(self._worker.deleteLater)
         self._worker.error.connect(self._worker_thread.quit)
@@ -1266,12 +1268,12 @@ class ArtifactsSearchPage(ResponsivePage):
         self._last_search_query = ""
         self.progress_bar.hide()
 
-    def _deliver_search_results(self, generation: int, results: list[dict]):
-        if generation == self._search_generation:
+    def _deliver_search_results(self, results: list[dict]):
+        if self._active_generation == self._search_generation:
             self._on_search_finished(results)
 
-    def _deliver_search_error(self, generation: int, error: str):
-        if generation == self._search_generation:
+    def _deliver_search_error(self, error: str):
+        if self._active_generation == self._search_generation:
             self._on_search_error(error)
 
     def _search_thread_finished(self):

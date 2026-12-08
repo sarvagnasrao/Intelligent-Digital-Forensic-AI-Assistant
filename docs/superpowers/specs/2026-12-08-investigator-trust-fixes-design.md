@@ -65,8 +65,8 @@ current sign-in, because the page otherwise keeps the first user after a logout.
 
 **9. Searching cannot crash the application.**
 Search results reach the page through a plain `lambda`, so the table is updated
-from the worker thread. Deliver them to page methods on the GUI thread. Do the
-same for the two evidence-deletion callbacks.
+from the worker thread. Deliver them to page methods on the GUI thread. (The
+evidence-deletion callbacks look similar but were tested and are safe.)
 
 **10. Service status is not falsely "Not running".**
 The worker's health check takes longer than the one-second timeout when Ollama or

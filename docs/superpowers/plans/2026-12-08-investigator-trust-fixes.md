@@ -24,11 +24,11 @@
 - A worker that is truly stopped still shows "Not running" (task 2).
 
 ## Task 1: Report generation and search crash (fixes 8, 9)
-**Files:** `app/ui/pages/reports_page.py`, `app/ui/pages/artifacts_search_page.py`, `app/ui/pages/evidence_page.py`; test `tests/test_trust_reports_and_threads.py`
+**Files:** `app/ui/pages/reports_page.py`, `app/ui/pages/artifacts_search_page.py`, `app/ui/main_window.py`; test `tests/test_trust_reports_and_threads.py`
 - [ ] Tests: `ReportWorker.run()` with a real investigator's id emits `finished`, not `error`; `_on_generate` uses `nav.get_current_user()` over the stored user; a real search thread calls `_on_search_finished` on the GUI thread.
 - [ ] `ReportWorker.run` loads `session.get(User, generated_by_id)` and passes that user.
 - [ ] Search: store `self._active_generation`; connect worker signals to bound page methods.
-- [ ] Evidence deletion: same, with the pending evidence kept on the page.
+- Evidence deletion callbacks: a test showed they already run on the GUI thread; unchanged.
 - [ ] Commit.
 
 ## Task 2: Case creation and service status (fixes 6, 10)

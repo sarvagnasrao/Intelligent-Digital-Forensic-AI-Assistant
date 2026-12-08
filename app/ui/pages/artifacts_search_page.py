@@ -928,7 +928,10 @@ class IndexWorker(QObject):
             )
             self.finished.emit(result)
         except Exception as e:
-            self.error.emit(str(e))
+            self.error.emit(
+                f"Indexing could not finish: {e}\n\nSearch by meaning needs Qdrant and an "
+                "embedding model (see Settings, Services). Exact-word search still works."
+            )
 
 
 class ArtifactsSearchPage(ResponsivePage):

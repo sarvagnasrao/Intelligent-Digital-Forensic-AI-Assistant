@@ -29,7 +29,13 @@ from sqlalchemy.orm import object_session
 from app.artifacts.models import Artifact
 from app.devices.models import DeviceEvidenceLink, PhysicalDevice
 from app.findings.models import Finding, FindingOrigin, FindingStatus
-from app.ui.base import CaseContext, OriginBadge, ResponsivePage, StatusBadge
+from app.ui.base import (
+    CaseContext,
+    OriginBadge,
+    ResponsivePage,
+    StatusBadge,
+    fit_columns,
+)
 from app.ui.layouts import (
     DETAIL_PANE_MIN_WIDTH,
     configure_detail_pane,
@@ -92,6 +98,7 @@ class FindingTableModel(QStandardItemModel):
             ]
             for item in row:
                 item.setEditable(False)
+                item.setToolTip(item.text())
             # Color status
             status_item = row[2]
             if f.status == FindingStatus.VERIFIED:
@@ -564,6 +571,7 @@ class FindingsPage(ResponsivePage):
                 origin=FindingOrigin(origin_text) if origin_text else None,
             )
             self.table_model.populate(findings)
+            fit_columns(self.table_view)
             self.detail_pane.set_finding(None)
         except Exception as exc:
             QMessageBox.warning(self, "Could not load findings", str(exc))

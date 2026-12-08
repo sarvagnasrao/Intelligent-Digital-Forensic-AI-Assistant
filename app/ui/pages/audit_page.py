@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 
 from app.audit.models import AuditEvent
 from app.evidence.models import CustodyEvent, Evidence
-from app.ui.base import CaseContext, ResponsivePage, file_tag
+from app.ui.base import CaseContext, ResponsivePage, file_tag, fit_columns
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
 from app.util.time import format_local_date
@@ -534,6 +534,8 @@ class AuditPage(ResponsivePage):
 
         self.audit_table.model().populate(audit_events)
         self.custody_table.model().populate(custody_events)
+        fit_columns(self.audit_table)
+        fit_columns(self.custody_table)
         self.audit_detail.set_audit_event(None)
         self.custody_detail.set_custody_event(None)
         self.audit_table.clearSelection()

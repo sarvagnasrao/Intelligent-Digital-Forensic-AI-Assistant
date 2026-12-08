@@ -47,7 +47,7 @@ from app.reports.templates import (
     TemplateError,
 )
 from app.ui import qt_threads
-from app.ui.base import CaseContext, ResponsivePage
+from app.ui.base import CaseContext, ResponsivePage, fit_columns
 from app.ui.theme.tokens import Color, Spacing, Typography
 from app.util.time import format_local_date
 
@@ -826,6 +826,7 @@ class ReportsPage(ResponsivePage):
         except Exception:
             return
         self.table_model.populate(reports)
+        fit_columns(self.table_view)
 
     def _refresh_template_label(self) -> None:
         if not self.report_service:

@@ -16,6 +16,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListView,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
+    QTableView,
     QVBoxLayout,
     QWidget,
 )
@@ -872,6 +874,20 @@ def file_tag(reference: str, case_id: int) -> str:
     # The reference is typed by the investigator and may hold slashes or colons.
     tag = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", reference or "").strip(" .")
     return tag or f"case-{case_id}"
+
+
+def fit_columns(table: QTableView, max_width: int = 360) -> None:
+    """Size columns to their contents after a table has been filled.
+
+    A header does not measure again when rows arrive, so pages call this after
+    loading. Stretch columns are left alone, and long text is capped.
+    """
+    header = table.horizontalHeader()
+    for column in range(table.model().columnCount()):
+        if header.sectionResizeMode(column) == QHeaderView.ResizeMode.Stretch:
+            continue
+        needed = max(table.sizeHintForColumn(column), header.sectionSizeHint(column))
+        header.resizeSection(column, min(needed, max_width))
 
 
 class CaseContext:

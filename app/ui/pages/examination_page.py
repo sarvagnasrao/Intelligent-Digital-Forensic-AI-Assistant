@@ -47,7 +47,7 @@ from app.examination.profiles import (
     validate_parameters,
 )
 from app.examination.service import ExaminationService
-from app.ui.base import CaseContext, ResponsivePage
+from app.ui.base import CaseContext, ResponsivePage, fit_columns
 from app.ui.theme.tokens import Color, Spacing, Typography
 from app.util.time import format_local
 
@@ -466,6 +466,7 @@ class ExaminationPage(ResponsivePage):
                 QStandardItem(self._integrity_label(ev)),
                 QStandardItem(_enum_text(getattr(ev, "status", "")).replace("_", " ").title()),
             ])
+        fit_columns(self.evidence_table)
 
         self.evidence_combo.setEnabled(bool(self._evidence_list))
         # Keep the current choice across refreshes so "Start Examination" on the

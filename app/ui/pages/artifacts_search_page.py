@@ -56,7 +56,7 @@ from app.artifacts.models import Artifact, ArtifactType
 from app.audit.service import AuditService
 from app.config import get_config
 from app.ui import qt_threads
-from app.ui.base import CaseContext, ResponsivePage
+from app.ui.base import CaseContext, ResponsivePage, fit_columns
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
 from app.util.time import format_local_date
@@ -1180,6 +1180,7 @@ class ArtifactsSearchPage(ResponsivePage):
             return
         results = self._filter_results_by_content(results)
         self.table_model.populate(results)
+        fit_columns(self.table_view)
         filtered = (self.type_filter.currentIndex() > 0 or
                     self.content_filter.currentIndex() > 0 or
                     self.evidence_filter.currentIndex() > 0 or
@@ -1339,6 +1340,7 @@ class ArtifactsSearchPage(ResponsivePage):
         returned_count = len(results)
         results = self._filter_results_by_content(results)
         self.table_model.populate(results)
+        fit_columns(self.table_view)
         self._set_empty_results(None if results else
                                 "No results found. Try another query or clear your filters.")
         self.table_view.clearSelection()
@@ -1427,6 +1429,7 @@ class ArtifactsSearchPage(ResponsivePage):
                 message = result.get("message", "No text-bearing artifacts need indexing.")
             selected_row = self.table_view.currentIndex().row()
             self.table_model.populate(self.table_model._search_results)
+            fit_columns(self.table_view)
             if 0 <= selected_row < self.table_model.rowCount():
                 self.table_view.selectRow(selected_row)
             QMessageBox.information(self, "Indexing Complete", message)

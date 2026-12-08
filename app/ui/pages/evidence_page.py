@@ -75,12 +75,12 @@ FILE_STATE_LABELS = {
 # Formats a viewer can open without any risk of a write: images, PDFs and plain
 # text. Disk images are deliberately excluded - "open" means "show me where it
 # is", not "mount it with whatever Windows associates with .dd".
-SAFE_PREVIEW_MIME_PREFIXES = ("image/", "text/")
-SAFE_PREVIEW_MIME_TYPES = {
-    "application/pdf",
-    "application/json",
-    "application/xml",
-}
+# Evidence may be hostile, so "Open file" launches only these passive types.
+# The MIME type is not enough: "text/" also covers scripts.
+SAFE_OPEN_EXTENSIONS = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp",
+    ".txt", ".log", ".pdf",
+})
 
 STATUS_FILTERS = (
     ("All statuses", ""),
@@ -1881,7 +1881,7 @@ class EvidencePage(ResponsivePage):
         if action.startswith("open_folder:"):
             self._open_folder(action.split(":", 1)[1])
         elif action.startswith("open_file:"):
-            self._open_path(action.split(":", 1)[1])
+            self._open_evidence_file(action.split(":", 1)[1])
         elif action.startswith("copy:"):
             self._copy(action.split(":", 1)[1])
         elif action == "verify":
@@ -1909,18 +1909,18 @@ class EvidencePage(ResponsivePage):
         evidence = self._single_selection()
         if evidence is None:
             return
-        path = evidence.stored_path or evidence.source_path
+        self._open_evidence_file(evidence.stored_path or evidence.source_path)
+
+    def _open_evidence_file(self, path: str) -> None:
+        """The only way a page action may launch an evidence file."""
         if not Path(path).is_file():
             QMessageBox.warning(
                 self, "File missing",
                 f"{path}\n\nThis record points at a file that is no longer there.",
             )
             return
-        safe = (evidence.mime_type or "").startswith(SAFE_PREVIEW_MIME_PREFIXES) or (
-            evidence.mime_type in SAFE_PREVIEW_MIME_TYPES
-        )
-        if not safe:
-            # A disk image or an unknown binary opens its folder: launching it
+        if Path(path).suffix.lower() not in SAFE_OPEN_EXTENSIONS:
+            # A script, program, disk image or unknown binary opens its folder: launching it
             # would hand the evidence to whatever is associated with the suffix.
             self._open_folder(path)
             return

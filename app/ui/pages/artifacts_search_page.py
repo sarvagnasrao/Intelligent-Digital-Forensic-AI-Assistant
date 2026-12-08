@@ -1492,6 +1492,8 @@ $p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_path}
 $q = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded_query}'))
 try {{
     $word = New-Object -ComObject Word.Application
+    # Automation enables macros by default; evidence must never run them.
+    $word.AutomationSecurity = 3
     $word.Visible = $true
     $doc = $word.Documents.Open($p, $false, $true)
     if ($q) {{

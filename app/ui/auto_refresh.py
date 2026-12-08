@@ -12,12 +12,45 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, Qt, QTimer
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import QItemSelectionModel, QObject, Qt, QTimer
+from PySide6.QtWidgets import QTableView, QTreeView, QWidget
 
 logger = logging.getLogger(__name__)
 
 MIN_INTERVAL_SECONDS = 10
+
+
+def _row_text(view, row: int) -> tuple:
+    model = view.model()
+    return tuple(model.index(row, column).data() for column in range(model.columnCount()))
+
+
+def _selected_rows(page: QWidget) -> list:
+    kept = []
+    for view in page.findChildren(QTableView) + page.findChildren(QTreeView):
+        if view.model() is None:
+            continue
+        rows = {index.row() for index in view.selectionModel().selectedRows()
+                if not index.parent().isValid()}
+        if rows:
+            kept.append((view, {_row_text(view, row) for row in rows}))
+    return kept
+
+
+def _reselect(kept: list) -> None:
+    # shortcut: rows are matched on their visible text, so a row whose text
+    # changed is not reselected; match on an id if that ever matters.
+    for view, texts in kept:
+        selection = view.selectionModel()
+        if selection.hasSelection():  # the page restored its own
+            continue
+        for row in range(view.model().rowCount()):
+            if _row_text(view, row) in texts:
+                selection.select(
+                    view.model().index(row, 0),
+                    QItemSelectionModel.SelectionFlag.Select
+                    | QItemSelectionModel.SelectionFlag.Rows,
+                )
 
 
 class AutoRefreshController(QObject):
@@ -69,7 +102,9 @@ class AutoRefreshController(QObject):
         if not callable(refresh):
             return
         try:
+            kept = _selected_rows(page)
             refresh()
+            _reselect(kept)
         except Exception:
             # A page that fails to reload must not spam the log every tick.
             logger.warning(

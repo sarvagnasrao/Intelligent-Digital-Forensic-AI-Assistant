@@ -35,3 +35,11 @@ def test_a_full_map_has_no_overlapping_points(qt_app, size):
     assert [pair for pair in combinations(boxes, 2) if pair[0].intersects(pair[1])] == []
     assert all(widget.rect().contains(box) for box in boxes)
     widget.deleteLater()
+
+
+def test_a_files_line_number_is_in_its_tooltip_when_no_label_fits(qt_app):
+    widget = LinkMapWidget()
+    found = MapFile(1, "A1", "a.txt", None, 7, None)
+    widget.set_map(LinkMap(identifier("c@x.com"), [found], 0, [], 0), "")
+    assert widget.nodes()[1].toolTip() == "a.txt (line 7)"
+    widget.deleteLater()

@@ -91,11 +91,12 @@ class LinkMapWidget(QWidget):
         centre = link_map.centre
         self._identifier(centre, f"Centre: {centre.identifier.display}", "MapCentre")
         for found in link_map.files:
+            line = f"line {found.mention_line}" if found.mention_line else ""
             point = self._point(
-                found.name, found.name, f"File {found.name}", "MapFile", found,
+                found.name, f"{found.name} ({line})" if line else found.name,
+                f"File {found.name}", "MapFile", found,
                 lambda _=False, f=found: self.selected.emit(f),
             )
-            line = f"line {found.mention_line}" if found.mention_line else ""
             self._edges.append((point, Qt.PenStyle.SolidLine, line))
         if link_map.more_files:
             text = f"+{link_map.more_files} more files"
@@ -181,6 +182,8 @@ class LinkMapWidget(QWidget):
             middle = start + (end - start) * 0.55
             box = QRectF(painter.fontMetrics().boundingRect(label)).adjusted(-8, -3, 8, 3)
             box.moveCenter(middle)
+            if any(box.intersects(QRectF(other.geometry())) for other in self._points):
+                continue  # half hidden reads worse than the tooltip
             painter.setPen(QPen(Color.BORDER_DEFAULT, 1))
             painter.setBrush(Color.BG_SECONDARY)
             painter.drawRoundedRect(box, 9, 9)

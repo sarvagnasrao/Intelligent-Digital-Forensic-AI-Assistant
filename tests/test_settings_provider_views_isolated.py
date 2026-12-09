@@ -21,16 +21,16 @@ def test_cloud_selection_and_grouped_model_toggles(qt_app, monkeypatch):
     page = settings_page.SettingsPage()
     page.connection_combo.setCurrentRow(1)
     assert page.connection_provider.currentData() == "openai"
-    page.connection_combo.setCurrentRow(0)
-    assert page._connections[1].provider == "openai"
-    page._rebuild_model_tree()
-    cloud_model = page.model_tree.topLevelItem(1).child(0)
-    cloud_model.setCheckState(0, Qt.CheckState.Unchecked)
+    cloud_model = page.connection_models.item(0)
+    cloud_model.setCheckState(Qt.CheckState.Unchecked)
     assert not page._connections[1].models[0].enabled
     assert config.ollama.chat_connections[1].models[0].enabled
+    assert "0 of 1 models on" in page.connection_combo.item(1).text()
+    page.connection_combo.setCurrentRow(0)
+    assert page._connections[1].provider == "openai"
+    assert not page._connections[1].models[0].enabled
     page.connection_model_filter.setText("cloud")
-    assert page.model_tree.topLevelItem(0).isHidden()
-    assert not page.model_tree.topLevelItem(1).isHidden()
+    assert page.connection_models.item(0).isHidden()
     page.shutdown()
     page.close()
 

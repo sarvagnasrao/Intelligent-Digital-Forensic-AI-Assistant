@@ -58,9 +58,9 @@ def test_flat_content_sized_ai_and_drafts(page, qt_app):
     assert sections
     assert all(not s.property("card") for s in sections)
     assert widget.connection_combo.height() < 160
-    assert widget.model_tree.height() < 220
-    assert "127.0.0.1" in widget.connection_combo.item(0).text()
-    assert "models enabled" in widget.connection_combo.item(1).text()
+    assert widget.connection_models.height() < 260
+    assert "127.0.0.1" in widget.connection_combo.item(0).toolTip()
+    assert "models on" in widget.connection_combo.item(1).text()
     assert not widget.remove_connection_btn.isEnabled()
     widget.connection_combo.setCurrentRow(1)
     assert widget.remove_connection_btn.isEnabled()
@@ -109,9 +109,9 @@ def test_connection_add_remove_updates_always_visible_model_groups(page, monkeyp
     )
     widget, _ = page
     widget._add_connection()
-    assert widget.model_tree.topLevelItemCount() == 3
+    assert widget.connection_combo.count() == 3
     widget._remove_connection()
-    assert widget.model_tree.topLevelItemCount() == 2
+    assert widget.connection_combo.count() == 2
     widget.connection_combo.setCurrentRow(0)
     widget._remove_connection()
     assert widget.connection_combo.count() == 2
@@ -132,7 +132,6 @@ def test_readable_offscreen_layout_and_captures(page, qt_app, theme):
             Path(target).mkdir(parents=True, exist_ok=True)
             assert widget.grab().save(str(Path(target) / f"settings-{key}-{theme}.png"))
     widget._switch_pane(1)
-    widget._ai_details_toggle.setChecked(True)
     widget._advanced_toggle.setChecked(True)
     qt_app.processEvents()
     scroll = widget._panes[1][0]

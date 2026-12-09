@@ -15,6 +15,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
+    QBoxLayout,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -35,8 +36,6 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStackedWidget,
     QToolButton,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -389,7 +388,7 @@ class SettingsPage(ResponsivePage):
         layout.addWidget(title)
         descriptions = (
             "Make IDFA comfortable to use and choose how pages refresh.",
-            "Which AI models IDFA uses, and whether anything leaves this computer.",
+            "Which AI models IDFA uses for each job, and whether anything leaves this computer.",
             "Manage local processes and the forensic worker connection.",
             "Manage the folder that holds your investigation data.",
             "Configure session and authentication preferences.",
@@ -465,100 +464,106 @@ class SettingsPage(ResponsivePage):
     def _build_ai_pane(self):
         layout = self._add_pane()
 
-        # Keep the saved background provider for compatibility, without a
-        # separate mode selector in the chat-connection workflow.
+        # One line that answers "does anything leave this computer?"
+        self._ai_privacy = QLabel("")
+        self._ai_privacy.setObjectName("SettingsPrivacy")
+        self._ai_privacy.setWordWrap(True)
+        layout.addWidget(self._ai_privacy)
+
         self.analysis_provider = QComboBox(self)
-        self.analysis_provider.addItem("Local (Ollama)", MODE_LOCAL)
-        self.analysis_provider.addItem("Cloud", MODE_CLOUD)
+        self.analysis_provider.addItem("On this computer", MODE_LOCAL)
+        self.analysis_provider.addItem("With the cloud account", MODE_CLOUD)
         self.analysis_provider.currentIndexChanged.connect(
             lambda _index: setattr(self, "ai_mode", self.analysis_provider.currentData())
         )
-        self._build_ai_summary(layout)
 
-        self._ai_details_toggle = QToolButton()
-        self._ai_details_toggle.setObjectName("SettingsAdvancedToggle")
-        self._ai_details_toggle.setText("Change models and connections")
-        self._ai_details_toggle.setCheckable(True)
-        self._ai_details_toggle.setArrowType(Qt.ArrowType.RightArrow)
-        self._ai_details_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self._ai_details_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        layout.addWidget(self._ai_details_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        self._build_connections_card(layout)
+        self._build_jobs_card(layout)
+        self._build_cloud_account(layout)
+        self._build_advanced_card(layout)
+        layout.addStretch(1)
+        for combo in (self.analysis_provider, self.ollama_model,
+                      self.embedding_provider, self.embedding_model):
+            combo.currentIndexChanged.connect(self._refresh_ai_summary)
 
-        # Everything technical lives behind the toggle; most people never open it.
-        details = QWidget()
-        details.setObjectName("SettingsFieldCell")
-        details_layout = QVBoxLayout(details)
-        details_layout.setContentsMargins(0, 0, 0, 0)
-        details_layout.setSpacing(Spacing.LG)
-        details.setVisible(False)
-        self._ai_details_toggle.toggled.connect(details.setVisible)
-        self._ai_details_toggle.toggled.connect(
-            lambda on: self._ai_details_toggle.setArrowType(
-                Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow
-            )
-        )
-        layout.addWidget(details)
+    def _job_heading(self, grid, title, description):
+        row = grid.rowCount()
+        block = QWidget()
+        block.setObjectName("SettingsFieldCell")
+        block_layout = QVBoxLayout(block)
+        block_layout.setContentsMargins(0, 0, 0, 0)
+        block_layout.setSpacing(2)
+        heading = QLabel(title)
+        heading.setProperty("aiValue", True)
+        hint = QLabel(description)
+        hint.setProperty("sectionHint", True)
+        hint.setWordWrap(True)
+        block_layout.addWidget(heading)
+        block_layout.addWidget(hint)
+        grid.addWidget(block, row, 0, 1, 2)
+        return row + 1
 
-        self._build_connections_card(details_layout)
-        background = QWidget()
-        background_layout = QVBoxLayout(background)
-        background_layout.setContentsMargins(0, 0, 0, 0)
-        background_layout.setSpacing(Spacing.LG)
-        details_layout.addWidget(background)
-
-        # --- Offline -----------------------------------------------------
+    def _build_jobs_card(self, layout):
         self._offline_card, grid = self._add_card(
-            background_layout,
-            "Background analysis",
-            "Automatic entity analysis uses its own provider, independent of chat connections.",
+            layout, "Automatic analysis",
+            "IDFA runs these two jobs by itself after every examination. "
+            "Choose where each one runs.",
         )
-        self._add_field(grid, 0, 0, "Analysis provider", self.analysis_provider)
-        self.analysis_provider.currentIndexChanged.connect(
-            lambda: self.set_ai_mode(self.analysis_provider.currentData()))
+        grid.setProperty("settingsRows", False)
 
+        row = self._job_heading(
+            grid, "Find people, places and links",
+            "Reads the extracted files and lists the names, organisations and places in them.")
         self.ollama_model = QComboBox()
         self.ollama_model.setEditable(True)
         self.ollama_model.addItems(["phi3:mini", "llama3.2:3b", "qwen2.5:3b"])
         self.ollama_model.setCurrentText("phi3:mini")
-        self._add_field(grid, 0, 0, "Background chat model", self.ollama_model)
+        self._add_field(grid, row, 0, "Runs", self.analysis_provider)
+        self._add_field(grid, row, 1, "Model on this computer", self.ollama_model)
+        self.analysis_provider.currentIndexChanged.connect(
+            lambda: self.set_ai_mode(self.analysis_provider.currentData()))
 
-        _section, grid = self._add_card(
-            background_layout, "Embeddings & semantic search",
-            "Indexing settings apply to new vectors. Re-index existing artifacts after "
-            "changing the model or passages.",
-        )
-        # The two frequently used options belong together; unlike the generic
-        # settings rows, these are compact caption-above-control cells.
-        grid.setProperty("settingsRows", False)
+        spacer = QWidget()
+        spacer.setObjectName("SettingsFieldCell")
+        spacer.setFixedHeight(Spacing.SM)
+        grid.addWidget(spacer, grid.rowCount(), 0, 1, 2)
+        row = self._job_heading(
+            grid, "Search by meaning",
+            "Lets search find files about the same thing even when the words differ. "
+            "After changing the model, re-index existing cases.")
         self.embedding_provider = QComboBox()
-        self.embedding_provider.addItem("Local (Ollama)", MODE_LOCAL)
-        self.embedding_provider.addItem("Cloud", MODE_CLOUD)
+        self.embedding_provider.addItem("On this computer", MODE_LOCAL)
+        self.embedding_provider.addItem("With the cloud account", MODE_CLOUD)
         self.embedding_provider.setToolTip(
             "Cloud embeddings send artifact text to the provider; case consent is required."
         )
-        self._add_field(grid, 0, 0, "Embedding source", self.embedding_provider)
         self.embedding_provider.currentIndexChanged.connect(self._update_background_visibility)
-
         self.embedding_model = QComboBox()
         self.embedding_model.setEditable(True)
         self.embedding_model.addItems(["all-minilm", "nomic-embed-text"])
         self.embedding_model.setCurrentText("all-minilm")
-        self._add_field(grid, 0, 1, "Embedding model", self.embedding_model)
+        self._add_field(grid, row, 0, "Runs", self.embedding_provider)
+        self._add_field(grid, row, 1, "Model", self.embedding_model)
 
         self._embedding_advanced_toggle = QToolButton()
-        self._embedding_advanced_toggle.setText("Advanced indexing settings")
+        self._embedding_advanced_toggle.setObjectName("SettingsAdvancedToggle")
+        self._embedding_advanced_toggle.setText("Indexing details")
         self._embedding_advanced_toggle.setCheckable(True)
         self._embedding_advanced_toggle.setArrowType(Qt.ArrowType.RightArrow)
-        self._embedding_advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        grid.addWidget(self._embedding_advanced_toggle, 1, 0, 1, 2, Qt.AlignmentFlag.AlignLeft)
+        self._embedding_advanced_toggle.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        toggle_row = grid.rowCount()
+        grid.addWidget(self._embedding_advanced_toggle, toggle_row, 0, 1, 2,
+                       Qt.AlignmentFlag.AlignLeft)
         self._embedding_advanced_content = QWidget()
+        self._embedding_advanced_content.setObjectName("SettingsFieldCell")
         advanced_grid = QGridLayout(self._embedding_advanced_content)
         advanced_grid.setContentsMargins(0, 0, 0, 0)
         advanced_grid.setHorizontalSpacing(Spacing.LG)
         advanced_grid.setVerticalSpacing(Spacing.MD)
         advanced_grid.setColumnStretch(0, 1)
         advanced_grid.setColumnStretch(1, 1)
-        grid.addWidget(self._embedding_advanced_content, 2, 0, 1, 2)
+        grid.addWidget(self._embedding_advanced_content, toggle_row + 1, 0, 1, 2)
         self._embedding_advanced_content.hide()
         self._embedding_advanced_toggle.toggled.connect(self._embedding_advanced_content.setVisible)
         self._embedding_advanced_toggle.toggled.connect(
@@ -573,7 +578,7 @@ class SettingsPage(ResponsivePage):
             "Characters per semantic passage. Larger passages carry more context; "
             "smaller passages can improve topical precision. Changing this requires re-indexing."
         )
-        self._add_field(advanced_grid, 0, 0, "Search chunk size", self.embedding_chunk_size)
+        self._add_field(advanced_grid, 0, 0, "Passage length", self.embedding_chunk_size)
 
         self.embedding_chunk_overlap = QSpinBox()
         self.embedding_chunk_overlap.setRange(0, 19_900)
@@ -582,8 +587,8 @@ class SettingsPage(ResponsivePage):
         self.embedding_chunk_overlap.setToolTip(
             "Repeated characters between passages. Must remain smaller than chunk size."
         )
-        self._add_field(advanced_grid, 0, 1, "Chunk overlap", self.embedding_chunk_overlap)
-
+        self._add_field(
+            advanced_grid, 0, 1, "Overlap between passages", self.embedding_chunk_overlap)
         self.embedding_chunk_size.valueChanged.connect(
             lambda size: self.embedding_chunk_overlap.setMaximum(size - 1)
         )
@@ -593,39 +598,67 @@ class SettingsPage(ResponsivePage):
         self.embedding_batch_size.setToolTip(
             "Passages sent per embedding request. Reduce this if the model runs out of memory."
         )
-        self._add_field(advanced_grid, 1, 0, "Embedding batch size", self.embedding_batch_size)
-
+        self._add_field(advanced_grid, 1, 0, "Passages per request", self.embedding_batch_size)
         hint = QLabel(
             "all-minilm produces the 384-dimension vectors the existing search "
-            "index expects. Changing the model or chunk settings requires re-indexing "
-            "the affected case artifacts."
+            "index expects. Changing the model or passage settings requires re-indexing."
         )
         hint.setProperty("sectionHint", True)
         hint.setWordWrap(True)
         advanced_grid.addWidget(hint, 2, 0, 1, 2)
 
-        # --- Cloud -------------------------------------------------------
+        self.background_cloud_warning = QLabel("")
+        self.background_cloud_warning.setObjectName("SettingsCloudWarning")
+        self.background_cloud_warning.setWordWrap(True)
+        self.background_cloud_warning.hide()
+        grid.addWidget(self.background_cloud_warning, grid.rowCount(), 0, 1, 2)
+
+    def _build_cloud_account(self, layout):
+        card = QFrame()
+        card.setObjectName("SettingsSection")
+        card.setFrameShape(QFrame.Shape.NoFrame)
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        body = QVBoxLayout(card)
+        body.setContentsMargins(Spacing.LG, Spacing.MD, Spacing.LG, Spacing.MD)
+        body.setSpacing(Spacing.SM)
+        layout.addWidget(card)
+
         self._background_cloud_toggle = QToolButton()
-        self._background_cloud_toggle.setText("Background cloud credentials")
+        self._background_cloud_toggle.setObjectName("SettingsAdvancedToggle")
+        self._background_cloud_toggle.setText("Cloud account for automatic analysis")
         self._background_cloud_toggle.setCheckable(True)
         self._background_cloud_toggle.setArrowType(Qt.ArrowType.RightArrow)
-        self._background_cloud_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        background_layout.addWidget(self._background_cloud_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        self._background_cloud_toggle.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._background_cloud_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        body.addWidget(self._background_cloud_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        note = QLabel(
+            "Only needed when a job above runs with the cloud account. Ask AI uses the "
+            "providers listed under Ask AI models instead."
+        )
+        note.setProperty("sectionHint", True)
+        note.setWordWrap(True)
+        body.addWidget(note)
+
         self._background_cloud_content = QWidget()
+        self._background_cloud_content.setObjectName("SettingsFieldCell")
         cloud_layout = QVBoxLayout(self._background_cloud_content)
-        cloud_layout.setContentsMargins(0, 0, 0, 0)
-        background_layout.addWidget(self._background_cloud_content)
+        cloud_layout.setContentsMargins(0, Spacing.SM, 0, 0)
+        body.addWidget(self._background_cloud_content)
         self._background_cloud_content.hide()
         self._background_cloud_toggle.toggled.connect(self._background_cloud_content.setVisible)
         self._background_cloud_toggle.toggled.connect(
             lambda expanded: self._background_cloud_toggle.setArrowType(
                 Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow))
-        self._cloud_card, grid = self._add_card(
-            cloud_layout,
-            "Background cloud provider",
-            "Used only for background analysis and cloud embeddings. The key is encrypted for this "
-            "Windows account before it is written to disk.",
-        )
+
+        self._cloud_card = QWidget()
+        self._cloud_card.setObjectName("SettingsFieldCell")
+        grid = QGridLayout(self._cloud_card)
+        grid.setProperty("settingsRows", True)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(Spacing.LG)
+        grid.setVerticalSpacing(Spacing.MD)
+        cloud_layout.addWidget(self._cloud_card)
 
         self.cloud_preset = QComboBox()
         for key, preset in CLOUD_PRESETS.items():
@@ -635,23 +668,19 @@ class SettingsPage(ResponsivePage):
 
         self.cloud_model = QComboBox()
         self.cloud_model.setEditable(True)
-        self._add_field(grid, 0, 1, "Model ID", self.cloud_model)
+        self._add_field(grid, 0, 1, "Model", self.cloud_model)
 
         self.cloud_endpoint = QLineEdit()
         self.cloud_endpoint.setPlaceholderText("https://…/v1")
-        self._add_field(
-            grid, 1, 0, "Endpoint", self.cloud_endpoint, colspan=2, width=None
-        )
+        self._add_field(grid, 1, 0, "Address", self.cloud_endpoint, colspan=2, width=None)
 
         self.cloud_api_key = QLineEdit()
         self.cloud_api_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.cloud_api_key.setPlaceholderText("Paste the provider API key")
-
+        self.cloud_api_key.setPlaceholderText("Paste the API key (stored encrypted)")
         self.reveal_btn = QPushButton("Show")
         self.reveal_btn.setProperty("ghost", True)
         self.reveal_btn.setCheckable(True)
         self.reveal_btn.toggled.connect(self._toggle_key_visibility)
-
         key_row = QWidget()
         key_row.setObjectName("SettingsFieldCell")
         key_layout = QHBoxLayout(key_row)
@@ -663,11 +692,11 @@ class SettingsPage(ResponsivePage):
 
         self.test_btn = QPushButton("Test connection")
         self.test_btn.setProperty("secondary", True)
+        self.test_btn.setProperty("compact", True)
         self.test_btn.clicked.connect(self._test_connection)
         self.test_status = _FeedbackLabel()
         self.test_status.setProperty("testResult", "idle")
         self.test_status.setWordWrap(True)
-
         test_row = QWidget()
         test_row.setObjectName("SettingsFieldCell")
         test_layout = QHBoxLayout(test_row)
@@ -681,94 +710,53 @@ class SettingsPage(ResponsivePage):
         test_hint.setWordWrap(True)
         grid.addWidget(test_hint, grid.rowCount(), 0, 1, 2)
 
-        # --- Advanced ----------------------------------------------------
-        self._build_advanced_card(background_layout)
-        layout.addStretch(1)
-        for combo in (self.analysis_provider, self.ollama_model,
-                      self.embedding_provider, self.embedding_model):
-            combo.currentIndexChanged.connect(self._refresh_ai_summary)
-
-    def _build_ai_summary(self, layout):
-        """Plain-language answer to 'what AI does IDFA use, and is it private?'"""
-        _card, grid = self._add_card(
-            layout,
-            "Your AI assistant",
-            "What IDFA uses to answer questions about your evidence. "
-            "You do not need to change anything for it to work.",
-        )
-        self._ai_summary_rows = {}
-        for row, (key, heading) in enumerate((
-            ("chat", "Ask AI answers with"),
-            ("search", "Search by meaning uses"),
-            ("analysis", "Finding people, places and links uses"),
-        )):
-            title = QLabel(heading)
-            title.setProperty("fieldLabel", True)
-            value = QLabel("")
-            value.setWordWrap(True)
-            value.setProperty("aiValue", True)
-            grid.addWidget(title, row, 0)
-            grid.addWidget(value, row, 1)
-            self._ai_summary_rows[key] = value
-        grid.setColumnStretch(0, 2)
-        grid.setColumnStretch(1, 3)
-        self._ai_privacy = QLabel("")
-        self._ai_privacy.setProperty("sectionHint", True)
-        self._ai_privacy.setWordWrap(True)
-        grid.addWidget(self._ai_privacy, len(self._ai_summary_rows), 0, 1, 2)
-
     def _refresh_ai_summary(self, *_args):
-        if not hasattr(self, "_ai_summary_rows"):
+        if not hasattr(self, "_ai_privacy") or not hasattr(self, "_cloud_card"):
             return
-        chat = [
-            (conn, model.id)
-            for conn in get_config().ollama.chat_connections
-            for model in conn.models
-            if model.enabled
+        cloud_chat = [
+            conn.name for conn in getattr(self, "_connections", None) or []
+            if conn.enabled and conn.provider != MODE_LOCAL
+            and any(m.enabled for m in conn.models)
         ]
-        local = [m for c, m in chat if c.provider == "ollama"]
-        cloud = [m for c, m in chat if c.provider != "ollama"]
-        parts = []
-        if local:
-            parts.append(f"{', '.join(local)} on this computer")
-        if cloud:
-            parts.append(f"{', '.join(cloud)} in the cloud")
-        self._ai_summary_rows["chat"].setText("; ".join(parts) or "No model enabled yet")
-
-        embed_local = self.embedding_provider.currentData() in (None, MODE_LOCAL, "ollama")
-        self._ai_summary_rows["search"].setText(
-            f"{self.embedding_model.currentText() or 'all-minilm'} "
-            + ("on this computer" if embed_local else "in the cloud")
-        )
-        analysis_local = self.analysis_provider.currentData() == MODE_LOCAL
-        self._ai_summary_rows["analysis"].setText(
-            f"{self.ollama_model.currentText() or 'phi3:mini'} "
-            + ("on this computer" if analysis_local else "in the cloud")
-        )
-        anywhere_cloud = bool(cloud) or not embed_local or not analysis_local
-        self._ai_privacy.setText(
-            "Some parts use a cloud service, so text from your evidence is sent to that "
-            "provider when they run." if anywhere_cloud else
-            "Everything runs on this computer. Nothing from your cases is sent over the internet."
-        )
+        sent = []
+        if cloud_chat:
+            sent.append(f"Ask AI, when you choose a {' or '.join(cloud_chat)} model")
+        if self.analysis_provider.currentData() == MODE_CLOUD:
+            sent.append("finding people, places and links")
+        if self.embedding_provider.currentData() == MODE_CLOUD:
+            sent.append("search by meaning")
+        if sent:
+            text = "Evidence text leaves this computer for " + "; ".join(sent) + "."
+        else:
+            text = "Private: all AI runs on this computer. Nothing from your cases goes online."
+        self._ai_privacy.setText(text)
+        self._ai_privacy.setProperty("privacy", "cloud" if sent else "local")
+        self._ai_privacy.style().unpolish(self._ai_privacy)
+        self._ai_privacy.style().polish(self._ai_privacy)
 
     def _build_connections_card(self, layout):
         _card, grid = self._add_card(
-            layout, "Chat connections",
-            "Manage chat connections and enable individual models. Cloud models need an API key "
-            "to appear in Ask AI. Changes are kept only after Save Settings. "
-            "These choices do not change background analysis or embeddings.",
+            layout, "Ask AI models",
+            "Choose a provider, then tick the models you want in Ask AI's model menu.",
         )
         grid.setProperty("settingsRows", False)
-        providers = QWidget()
-        provider_layout = QVBoxLayout(providers)
-        provider_layout.setContentsMargins(0, 0, 0, 0)
-        provider_layout.setSpacing(Spacing.SM)
-        models = QWidget()
-        models_layout = QVBoxLayout(models)
-        models_layout.setContentsMargins(0, 0, 0, 0)
-        models_layout.setSpacing(Spacing.SM)
-        grid.addWidget(providers, 0, 0, 1, 2)
+        holder = QWidget()
+        holder.setObjectName("SettingsFieldCell")
+        self._providers_split = QBoxLayout(QBoxLayout.Direction.LeftToRight, holder)
+        self._providers_split.setContentsMargins(0, 0, 0, 0)
+        self._providers_split.setSpacing(Spacing.LG)
+        grid.addWidget(holder, 0, 0, 1, 2)
+
+        # Left: where models come from.
+        left = QWidget()
+        left.setObjectName("SettingsFieldCell")
+        self._providers_left = left
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(Spacing.SM)
+        caption = QLabel("Providers")
+        caption.setProperty("fieldLabel", True)
+        left_layout.addWidget(caption)
         self.connection_combo = QListWidget()
         self.connection_combo.setObjectName("SettingsConnections")
         self.connection_combo.setFrameShape(QFrame.Shape.NoFrame)
@@ -779,37 +767,88 @@ class SettingsPage(ResponsivePage):
         self.connection_combo.model().rowsInserted.connect(self._fit_connection_list)
         self.connection_combo.model().rowsRemoved.connect(self._fit_connection_list)
         self.connection_combo.model().modelReset.connect(self._fit_connection_list)
-        provider_layout.addWidget(self.connection_combo)
-        actions = QWidget()
-        actions.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        row = QHBoxLayout(actions)
-        row.setContentsMargins(0, 0, 0, 0)
-        add = QPushButton("Connect provider")
+        left_layout.addWidget(self.connection_combo)
+        add = QPushButton("Add a cloud provider…")
+        add.setProperty("secondary", True)
+        add.setProperty("compact", True)
+        add.setToolTip("Connect NVIDIA NIM, OpenAI or another OpenAI-compatible service.")
         add.clicked.connect(self._connect_provider)
-        manage = QPushButton("Edit provider…")
-        self.manage_connection_btn = manage
-        manage.clicked.connect(self._manage_connection)
+        left_layout.addWidget(add, 0, Qt.AlignmentFlag.AlignLeft)
+        left_layout.addStretch(1)
+        self._providers_split.addWidget(left)
+
+        # Right: the selected provider and its models.
+        right = QWidget()
+        right.setObjectName("SettingsFieldCell")
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(Spacing.SM)
+        header = QWidget()
+        header.setObjectName("SettingsFieldCell")
+        header_row = QHBoxLayout(header)
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(Spacing.SM)
+        self._provider_title = QLabel("")
+        self._provider_title.setProperty("aiValue", True)
+        header_row.addWidget(self._provider_title, 1)
+        self.manage_connection_btn = QPushButton("Edit…")
+        self.manage_connection_btn.setToolTip("Change the name, address or API key.")
+        self.manage_connection_btn.clicked.connect(self._manage_connection)
         self.remove_connection_btn = QPushButton("Remove")
         self.remove_connection_btn.setToolTip(
-            "Remove the selected provider. The built-in local connection cannot be removed.")
+            "Remove this provider. This computer cannot be removed.")
         self.remove_connection_btn.clicked.connect(self._remove_connection)
-        for button in (add, manage, self.remove_connection_btn):
+        for button in (self.manage_connection_btn, self.remove_connection_btn):
             button.setProperty("ghost", True)
             button.setProperty("compact", True)
+            header_row.addWidget(button)
+        right_layout.addWidget(header)
+        self._provider_detail = QLabel("")
+        self._provider_detail.setProperty("sectionHint", True)
+        self._provider_detail.setWordWrap(True)
+        right_layout.addWidget(self._provider_detail)
+
+        self.connection_model_filter = QLineEdit()
+        self.connection_model_filter.setPlaceholderText("Find a model…")
+        self.connection_model_filter.textChanged.connect(self._filter_connection_models)
+        right_layout.addWidget(self.connection_model_filter)
+        self.connection_models = QListWidget()
+        self.connection_models.setObjectName("SettingsChatModels")
+        self.connection_models.setFrameShape(QFrame.Shape.NoFrame)
+        self.connection_models.itemChanged.connect(self._connection_model_toggled)
+        right_layout.addWidget(self.connection_models)
+
+        model_actions = QWidget()
+        model_actions.setObjectName("SettingsFieldCell")
+        row = QHBoxLayout(model_actions)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.load_models_btn = QPushButton("Refresh list")
+        self.load_models_btn.setToolTip("Ask the provider which models it offers.")
+        self.load_models_btn.clicked.connect(self._load_available_models)
+        add_model = QPushButton("Add by name…")
+        add_model.clicked.connect(self._add_connection_model)
+        remove_model = QPushButton("Remove selected")
+        remove_model.clicked.connect(self._remove_connection_model)
+        for button in (self.load_models_btn, add_model, remove_model):
+            button.setProperty("compact", True)
+            button.setProperty("ghost", button is not self.load_models_btn)
+            button.setProperty("secondary", button is self.load_models_btn)
             row.addWidget(button)
         row.addStretch(1)
-        provider_layout.addWidget(actions)
-        _models_section, model_grid = self._add_card(
-            layout, "Chat models",
-            "Enable models for Ask AI. Select a model to target its provider actions.")
-        model_grid.addWidget(models, 0, 0, 1, 2)
+        right_layout.addWidget(model_actions)
+        self.model_discovery_status = _FeedbackLabel()
+        self.model_discovery_status.setWordWrap(True)
+        right_layout.addWidget(self.model_discovery_status)
+        self._providers_split.addWidget(right, 1)
+
         self.connection_dialog = QDialog(self)
-        self.connection_dialog.setWindowTitle("Manage provider")
+        self.connection_dialog.setWindowTitle("Provider")
         self.connection_dialog.setMinimumWidth(520)
         dialog_layout = QVBoxLayout(self.connection_dialog)
         dialog_layout.setContentsMargins(Spacing.LG, Spacing.LG, Spacing.LG, Spacing.LG)
         dialog_layout.setSpacing(Spacing.MD)
-        dialog_hint = QLabel("Changes are a draft. Select Save Settings on the main page to keep them.")
+        dialog_hint = QLabel("Choose the service and paste its API key. "
+                             "Press Save Settings on the Settings page to keep the change.")
         dialog_hint.setProperty("sectionHint", True)
         dialog_hint.setWordWrap(True)
         dialog_layout.addWidget(dialog_hint)
@@ -825,85 +864,53 @@ class SettingsPage(ResponsivePage):
         self.connection_provider.currentIndexChanged.connect(self._provider_preset_changed)
         self.connection_endpoint = QLineEdit()
         self.connection_endpoint.setToolTip(
-            "Local connections must use the Ollama host configured under Advanced. "
-            "Cloud connections use their own endpoint."
+            "Local connections must use the Ollama host configured under Answer settings. "
+            "Cloud connections use their own address."
         )
         self.connection_key = QLineEdit()
         self.connection_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self._add_field(editor, 0, 0, "Name", self.connection_name)
-        self._add_field(editor, 0, 1, "Provider", self.connection_provider)
-        self._add_field(editor, 1, 0, "Endpoint", self.connection_endpoint, colspan=2, width=None)
+        self._add_field(editor, 0, 0, "Service", self.connection_provider)
+        self._add_field(editor, 0, 1, "Name", self.connection_name)
+        self._add_field(editor, 1, 0, "Address", self.connection_endpoint, colspan=2, width=None)
         self._add_field(editor, 2, 0, "API key", self.connection_key, colspan=2, width=None)
-        self.connection_model_filter = QLineEdit()
-        self.connection_model_filter.setPlaceholderText("Filter models by name…")
-        self.connection_model_filter.textChanged.connect(self._filter_connection_models)
-        models_layout.addWidget(self.connection_model_filter)
-        self.connection_models = QListWidget()
-        self.connection_models.hide()
-        self.connection_models.setParent(self)
-        self.model_tree = QTreeWidget()
-        self.model_tree.setFrameShape(QFrame.Shape.NoFrame)
-        self.model_tree.setObjectName("SettingsChatModels")
-        self.model_tree.setHeaderHidden(True)
-        self.model_tree.itemChanged.connect(self._model_tree_changed)
-        self.model_tree.itemClicked.connect(self._model_tree_selected)
-        models_layout.addWidget(self.model_tree)
-        self.model_action_target = QLabel()
-        self.model_action_target.setProperty("sectionHint", True)
-        self.model_action_target.setWordWrap(True)
-        models_layout.addWidget(self.model_action_target)
-        model_actions = QWidget()
-        row = QHBoxLayout(model_actions)
-        row.setContentsMargins(0, 0, 0, 0)
-        add_model = QPushButton("Add model")
-        add_model.clicked.connect(self._add_connection_model)
-        remove_model = QPushButton("Remove model")
-        remove_model.clicked.connect(self._remove_connection_model)
-        row.addWidget(add_model)
-        row.addWidget(remove_model)
-        self.load_models_btn = QPushButton("Refresh models")
-        self.load_models_btn.clicked.connect(self._load_available_models)
-        row.addWidget(self.load_models_btn)
-        row.addStretch(1)
-        models_layout.addWidget(model_actions)
         self.connection_test_btn = QPushButton("Test connection")
         self.connection_test_btn.clicked.connect(self._test_chat_connection)
         self.connection_test_status = _FeedbackLabel()
         self.connection_test_status.setWordWrap(True)
         dialog_layout.addWidget(self.connection_test_btn)
         dialog_layout.addWidget(self.connection_test_status)
-        self.connection_enabled = QCheckBox("Enable this connection in Ask AI")
+        self.connection_enabled = QCheckBox("Show this provider's models in Ask AI")
         dialog_layout.addWidget(self.connection_enabled)
         done = QPushButton("Done")
         done.clicked.connect(self.connection_dialog.accept)
         dialog_layout.addWidget(done)
-        self.model_discovery_status = _FeedbackLabel()
-        self.model_discovery_status.setWordWrap(True)
-        models_layout.addWidget(self.model_discovery_status)
-        self.background_cloud_warning = QLabel(
-            "Background analysis is currently configured to use cloud AI; "
-            "case consent is required before evidence is sent."
-        )
-        self.background_cloud_warning.setWordWrap(True)
-        self.background_cloud_warning.setProperty("sectionHint", True)
-        self.background_cloud_warning.hide()
-        grid.addWidget(self.background_cloud_warning, 1, 0, 1, 2)
+
+    def _connection_model_toggled(self, _item):
+        if getattr(self, "_loading_connection", False):
+            return
+        self._store_connection()
+        self._refresh_connection_summaries()
 
     def _fit_connection_list(self, *_args):
         """Size the list to its contents, with scrolling only for longer lists."""
-        height = max(38, self.connection_combo.sizeHintForRow(0) + 2)
+        spacing = 2 * self.connection_combo.spacing()
+        height = max(38, self.connection_combo.sizeHintForRow(0) + 2) + spacing
         rows = min(5, max(1, self.connection_combo.count()))
         self.connection_combo.setFixedHeight(rows * height + 4)
 
     def _refresh_connection_summaries(self):
         for index, connection in enumerate(self._connections):
             enabled = sum(model.enabled for model in connection.models)
-            state = "Enabled" if connection.enabled else "Disabled"
-            text = (f"{connection.name}  ·  {state}\n"
-                    f"{connection.base_url}  ·  {enabled}/{len(connection.models)} models enabled")
+            where = "This computer" if connection.provider == MODE_LOCAL else "Cloud"
+            total = len(connection.models)
+            state = f"{enabled} of {total} models on" if connection.enabled else "off"
+            text = f"{connection.name}\n{where} · {state}"
             self.connection_combo.item(index).setText(text)
-            self.connection_combo.item(index).setToolTip(text)
+            self.connection_combo.item(index).setToolTip(f"{text}\n{connection.base_url}")
         self._fit_connection_list()
+        rows = max(3, min(7, self.connection_models.count()))
+        self.connection_models.setFixedHeight(rows * 30 + 4)
+        self._refresh_ai_summary()
 
     def _connect_provider(self):
         self._add_connection()
@@ -930,56 +937,9 @@ class SettingsPage(ResponsivePage):
         self._rebuild_model_tree()
 
     def _rebuild_model_tree(self):
+        """Store the draft and refresh the provider list (name kept for callers)."""
         self._store_connection()
-        self.model_tree.blockSignals(True)
-        self.model_tree.clear()
-        needle = self.connection_model_filter.text().strip().casefold()
-        for index, connection in enumerate(self._connections):
-            group = QTreeWidgetItem([connection.name])
-            self.model_tree.addTopLevelItem(group)
-            for model in connection.models:
-                if needle and needle not in model.id.casefold() and needle not in connection.name.casefold():
-                    continue
-                item = QTreeWidgetItem([model.id])
-                item.setData(0, Qt.ItemDataRole.UserRole, (index, model.id))
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(0, Qt.CheckState.Checked if model.enabled else Qt.CheckState.Unchecked)
-                group.addChild(item)
-            group.setHidden(bool(needle) and group.childCount() == 0)
-            group.setExpanded(True)
-        self.model_tree.blockSignals(False)
         self._refresh_connection_summaries()
-        visible_rows = sum(1 + self.model_tree.topLevelItem(i).childCount()
-                           for i in range(self.model_tree.topLevelItemCount())
-                           if not self.model_tree.topLevelItem(i).isHidden())
-        self.model_tree.setFixedHeight(min(7, max(1, visible_rows)) * 30 + 4)
-
-    def _model_tree_changed(self, item, _column):
-        data = item.data(0, Qt.ItemDataRole.UserRole)
-        if data is None:
-            return
-        index, model_id = data
-        for model in self._connections[index].models:
-            if model.id == model_id:
-                model.enabled = item.checkState(0) == Qt.CheckState.Checked
-        if index == self._connection_index:
-            for i in range(self.connection_models.count()):
-                entry = self.connection_models.item(i)
-                if entry.text() == model_id:
-                    entry.setCheckState(item.checkState(0))
-        self._refresh_connection_summaries()
-
-    def _model_tree_selected(self, item, _column):
-        data = item.data(0, Qt.ItemDataRole.UserRole)
-        group = item.parent() or item
-        index = data[0] if data is not None else self.model_tree.indexOfTopLevelItem(group)
-        if index >= 0:
-            self.connection_combo.setCurrentRow(index)
-            if data is not None:
-                for row in range(self.connection_models.count()):
-                    if self.connection_models.item(row).text() == data[1]:
-                        self.connection_models.setCurrentRow(row)
-                        break
 
     def _load_available_models(self):
         if self._discovery_worker is not None or not 0 <= self._connection_index < len(self._connections):
@@ -1085,9 +1045,18 @@ class SettingsPage(ResponsivePage):
         self._loading_connection = True
         valid = 0 <= index < len(self._connections)
         self.manage_connection_btn.setEnabled(valid)
-        self.model_action_target.setText(
-            f"Model actions apply to: {self._connections[index].name}" if valid
-            else "Connect a provider to add or discover models.")
+        if valid:
+            chosen = self._connections[index]
+            local = chosen.provider == MODE_LOCAL
+            self._provider_title.setText(chosen.name)
+            self._provider_detail.setText(
+                f"Runs on this computer ({chosen.base_url}). Nothing is sent online."
+                if local else
+                f"Cloud service at {chosen.base_url}. When you pick one of its models in "
+                "Ask AI, your question and evidence excerpts are sent there.")
+        else:
+            self._provider_title.setText("No provider selected")
+            self._provider_detail.setText("Add a cloud provider, or select one on the left.")
         self.load_models_btn.setEnabled(valid and self._discovery_worker is None)
         for widget in (self.connection_name, self.connection_provider, self.connection_endpoint,
                        self.connection_key, self.connection_models, self.connection_model_filter,
@@ -1139,8 +1108,6 @@ class SettingsPage(ResponsivePage):
         for index in range(self.connection_models.count()):
             item = self.connection_models.item(index)
             item.setHidden(needle not in item.text().casefold())
-        if hasattr(self, "model_tree") and not getattr(self, "_loading_connection", False):
-            self._rebuild_model_tree()
 
     def _add_connection(self):
         self._store_connection()
@@ -1187,17 +1154,17 @@ class SettingsPage(ResponsivePage):
 
     def _build_advanced_card(self, layout: QVBoxLayout) -> None:
         card = QFrame()
-        card.setObjectName("SettingsAdvanced")
+        card.setObjectName("SettingsSection")
         card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         card.setFrameShape(QFrame.Shape.NoFrame)
 
         body = QVBoxLayout(card)
-        body.setContentsMargins(0, Spacing.SM, 0, Spacing.SM)
+        body.setContentsMargins(Spacing.LG, Spacing.MD, Spacing.LG, Spacing.MD)
         body.setSpacing(Spacing.SM)
 
         self._advanced_toggle = QToolButton()
         self._advanced_toggle.setObjectName("SettingsAdvancedToggle")
-        self._advanced_toggle.setText("Advanced")
+        self._advanced_toggle.setText("Answer settings")
         self._advanced_toggle.setCheckable(True)
         self._advanced_toggle.setArrowType(Qt.ArrowType.RightArrow)
         self._advanced_toggle.setToolButtonStyle(
@@ -1214,8 +1181,9 @@ class SettingsPage(ResponsivePage):
         inner.setSpacing(Spacing.SM)
 
         note = QLabel(
-            "Rarely changed. The defaults suit a laptop; larger context windows "
-            "need more memory than most machines have."
+            "How the local model writes its answers. The defaults suit a laptop: "
+            "longer answers take longer on a CPU, and reading more evidence at once "
+            "needs more memory."
         )
         note.setProperty("sectionHint", True)
         note.setWordWrap(True)
@@ -1237,20 +1205,23 @@ class SettingsPage(ResponsivePage):
         self.ollama_host = QLineEdit()
         self.ollama_host.setPlaceholderText("http://127.0.0.1:11434")
         self._add_field(
-            grid, 0, 0, "Ollama host", self.ollama_host, colspan=2, width=None
+            grid, 0, 0, "Local AI address (Ollama)", self.ollama_host, colspan=2, width=None
         )
 
         self.ai_temperature = QSpinBox()
         self.ai_temperature.setRange(0, 100)
         self.ai_temperature.setSuffix("%")
         self.ai_temperature.setValue(30)
-        self._add_field(grid, 1, 0, "Temperature", self.ai_temperature)
+        self.ai_temperature.setToolTip("Lower keeps answers close to the evidence; higher is more varied.")
+        self._add_field(grid, 1, 0, "Creativity (temperature)", self.ai_temperature)
 
         self.ai_max_tokens = QSpinBox()
         self.ai_max_tokens.setRange(256, 8192)
         self.ai_max_tokens.setSingleStep(256)
         self.ai_max_tokens.setValue(700)
-        self._add_field(grid, 1, 1, "Max output tokens", self.ai_max_tokens)
+        self.ai_max_tokens.setSuffix(" tokens")
+        self.ai_max_tokens.setToolTip("About 700 tokens is a page of text and takes roughly two minutes on a CPU.")
+        self._add_field(grid, 1, 1, "Longest answer", self.ai_max_tokens)
 
         self.ai_context_tokens = QSpinBox()
         self.ai_context_tokens.setRange(2048, 8192)
@@ -1260,7 +1231,8 @@ class SettingsPage(ResponsivePage):
             "Requested context window. phi3:mini needs about 384 KiB of memory "
             "per token, so 8192 keeps the model under ~5 GiB."
         )
-        self._add_field(grid, 2, 0, "Context window", self.ai_context_tokens)
+        self.ai_context_tokens.setSuffix(" tokens")
+        self._add_field(grid, 2, 0, "Evidence read at once", self.ai_context_tokens)
 
     def set_ai_mode(self, mode: str) -> None:
         """Set the background provider (legacy callers use this method)."""
@@ -1283,9 +1255,11 @@ class SettingsPage(ResponsivePage):
                 ) if enabled
             )
             self.background_cloud_warning.setText(
-                f"{uses} use a cloud provider; "
-                "case consent is required before evidence is sent."
+                f"{uses} will send evidence text to the cloud provider set below. "
+                "A case must give consent before anything is sent."
             )
+        # The local model only matters while the job runs on this computer.
+        self.ollama_model.parentWidget().setVisible(not analysis_cloud)
         previous = getattr(self, "_background_cloud_required", False)
         if cloud != previous:
             self._background_cloud_toggle.setChecked(cloud)
@@ -1789,6 +1763,11 @@ class SettingsPage(ResponsivePage):
             self._footer_help.setVisible(narrow)
             self.reset_btn.setText("Reset" if narrow else "Reset to Defaults")
             self.save_btn.setText("Save" if narrow else "Save Settings")
+        if hasattr(self, "_providers_split"):
+            stacked = event.size().width() < 1000
+            self._providers_split.setDirection(
+                QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
+            self._providers_left.setMaximumWidth(16777215 if stacked else 280)
         self._fit_column()
 
     def showEvent(self, event):

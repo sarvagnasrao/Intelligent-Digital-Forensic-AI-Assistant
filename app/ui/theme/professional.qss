@@ -1402,7 +1402,7 @@ QFrame#SettingsSection QLabel {
 }
 QFrame#SettingsSection QLabel[fieldLabel="true"] {
     text-transform: none;
-    letter-spacing: 0;
+    letter-spacing: 0px;
     font-size: 13px;
     font-weight: 500;
     color: @text-primary;
@@ -1427,5 +1427,51 @@ QPushButton[navItem="true"]:checked {
 QFrame#SettingsSection QLabel[aiValue="true"] {
     font-size: 14px;
     font-weight: 600;
+    color: @text-primary;
+}
+QListWidget#SettingsConnections {
+    background: transparent;
+}
+QListWidget#SettingsConnections::item {
+    background: @bg-input;
+    border: 1px solid @border-subtle;
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: @text-primary;
+}
+QListWidget#SettingsConnections::item:selected {
+    background: @bg-tertiary;
+    border: 1px solid @accent;
+    color: @text-primary;
+}
+QLabel#SettingsPrivacy {
+    background: @success-bg;
+    color: @success-fg;
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 13px;
+}
+QLabel#SettingsPrivacy[privacy="cloud"] {
+    background: @warning-bg;
+    color: @warning-fg;
+}
+QLabel#SettingsCloudWarning {
+    background: @warning-bg;
+    color: @warning-fg;
+    border-radius: 6px;
+    padding: 8px 12px;
+}
+QListWidget#SettingsChatModels {
+    background: @bg-input;
+    border: 1px solid @border-subtle;
+    border-radius: 8px;
+    padding: 4px;
+}
+QListWidget#SettingsChatModels::item {
+    padding: 4px 6px;
+    color: @text-primary;
+}
+QListWidget#SettingsChatModels::item:selected {
+    background: @bg-tertiary;
     color: @text-primary;
 }

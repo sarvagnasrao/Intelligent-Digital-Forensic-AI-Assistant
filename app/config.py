@@ -128,7 +128,7 @@ class OllamaConfig(BaseModel):
     host: str = "http://127.0.0.1:11434"
     model: str = "phi3:mini"
     timeout_seconds: int = 3600
-    temperature: float = 0.3
+    temperature: float = 0.1
     # phi3:mini needs about 384 KiB of key/value cache per token. The values
     # below keep it near 5 GiB, which a demo laptop can load; larger windows
     # fail with an out-of-memory error before the first token is generated.

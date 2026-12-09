@@ -126,7 +126,7 @@ class GenerateRequest(BaseModel):
     max_tokens: int = 2048
     context_window_tokens: int = 8192
     timeout_seconds: int = 3600
-    temperature: float = 0.3
+    temperature: float = 0.1
     provider: str = "ollama"
     api_base_url: str = "https://api.openai.com/v1"
     api_key: str = ""
@@ -1649,6 +1649,8 @@ async def call_ollama(
                         "model": model,
                         "prompt": prompt,
                         "stream": False,
+                        # A cold load of phi3:mini took ~45 s; keep it warm between questions.
+                        "keep_alive": "30m",
                         "options": {
                             # Avoid GPU offload after Windows VIDEO_MEMORY_MANAGEMENT_INTERNAL
                             # crashes; inference is slower but stays on the CPU.

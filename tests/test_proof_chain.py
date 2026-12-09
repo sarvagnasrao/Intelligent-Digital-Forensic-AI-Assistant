@@ -190,6 +190,7 @@ def test_the_list_has_both_filters_and_sentence_case_status_words(page):
 
 def test_buttons_and_the_more_menu(page):
     pane = page.detail_pane
+    page.table_view.clearSelection()  # the page opens on the first finding
     buttons = (pane.review_btn, pane.verify_btn, pane.reject_btn, pane.edit_btn)
     assert [b.text() for b in buttons] == [
         "Mark under review", "Mark verified", "Reject", "Edit"]

@@ -737,6 +737,8 @@ QLabel[pathLabel="true"] {
 }
 QLabel[pathValue="true"] {
     color: @text-value;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 12px;
 }
 QLabel[pathFree="true"] {
     color: @success-fg;
@@ -1386,3 +1388,44 @@ QFrame#SourceCard[selected="true"] { border: 1px solid @brass; }
 QLabel#SourceNumber { min-width: 22px; max-width: 22px; min-height: 22px; max-height: 22px; border-radius: 11px; border: 1px solid @brass; color: @brass; }
 QPushButton#AskNext { min-height: 24px; padding: 2px 12px; border-radius: 12px; border: 1px solid @border-default; background: transparent; color: @text-secondary; text-align: left; }
 QPushButton#AskNext:hover { border-color: @brass; color: @text-primary; }
+
+/* --------------------------------------------------------------------------
+   Settings redesign: each section is a card, labels read as sentences
+   -------------------------------------------------------------------------- */
+QFrame#SettingsSection {
+    background: @bg-secondary;
+    border: 1px solid @border-subtle;
+    border-radius: 12px;
+}
+QFrame#SettingsSection QLabel {
+    background: transparent;
+}
+QFrame#SettingsSection QLabel[fieldLabel="true"] {
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 13px;
+    font-weight: 500;
+    color: @text-primary;
+}
+QFrame#SettingsSection QLabel[settingsHeading="true"] {
+    font-size: 17px;
+    font-weight: 600;
+}
+QFrame#SettingsSection QLabel[sectionHint="true"] {
+    font-size: 13px;
+}
+QPushButton[navItem="true"] {
+    padding: 11px 14px;
+    font-size: 14px;
+}
+QPushButton[navItem="true"]:checked {
+    background: @bg-tertiary;
+    border: 1px solid transparent;
+    border-left: 3px solid @accent;
+    border-radius: 6px;
+}
+QFrame#SettingsSection QLabel[aiValue="true"] {
+    font-size: 14px;
+    font-weight: 600;
+    color: @text-primary;
+}

@@ -132,6 +132,7 @@ def test_readable_offscreen_layout_and_captures(page, qt_app, theme):
             Path(target).mkdir(parents=True, exist_ok=True)
             assert widget.grab().save(str(Path(target) / f"settings-{key}-{theme}.png"))
     widget._switch_pane(1)
+    widget._ai_details_toggle.setChecked(True)
     widget._advanced_toggle.setChecked(True)
     qt_app.processEvents()
     scroll = widget._panes[1][0]

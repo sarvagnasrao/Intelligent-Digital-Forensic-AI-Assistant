@@ -13,6 +13,7 @@ import httpx
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QButtonGroup,
     QCheckBox,
@@ -71,6 +72,10 @@ CONTROL_MAX_WIDTH = 420
 PATH_LABEL_WIDTH = 96
 NAV_WIDTH = 176
 
+FOOTER_GUIDANCE = (
+    "Save to keep edits. Appearance previews immediately; service and folder actions "
+    "run immediately. Some changes may require a restart."
+)
 MODE_LOCAL = "ollama"
 MODE_CLOUD = "openai"
 
@@ -306,6 +311,9 @@ class SettingsPage(ResponsivePage):
         self._build_services_pane()
         self._build_data_pane()
         self._build_security_pane()
+        for spin in self.findChildren(QAbstractSpinBox):
+            # The style sheet does not inset the value text of a spin box.
+            spin.lineEdit().setTextMargins(10, 0, 0, 0)
         self._switch_pane(0)
 
     def _build_nav(self) -> QFrame:
@@ -370,7 +378,7 @@ class SettingsPage(ResponsivePage):
 
         layout = QVBoxLayout(column)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(Spacing.MD)
+        layout.setSpacing(Spacing.LG)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         title = QLabel(NAV_ITEMS[len(self._panes)][1])
@@ -381,7 +389,7 @@ class SettingsPage(ResponsivePage):
         layout.addWidget(title)
         descriptions = (
             "Make IDFA comfortable to use and choose how pages refresh.",
-            "Choose chat connections separately from background analysis and semantic search.",
+            "Which AI models IDFA uses, and whether anything leaves this computer.",
             "Manage local processes and the forensic worker connection.",
             "Manage the folder that holds your investigation data.",
             "Configure session and authentication preferences.",
@@ -403,6 +411,8 @@ class SettingsPage(ResponsivePage):
             button.setChecked(position == index)
         self._fit_column()
         self._update_services_timer()
+        if index == 1:
+            self._refresh_ai_summary()
 
     # ---------------------------------------------------------------- general
     def _build_general_pane(self):
@@ -463,12 +473,38 @@ class SettingsPage(ResponsivePage):
         self.analysis_provider.currentIndexChanged.connect(
             lambda _index: setattr(self, "ai_mode", self.analysis_provider.currentData())
         )
-        self._build_connections_card(layout)
+        self._build_ai_summary(layout)
+
+        self._ai_details_toggle = QToolButton()
+        self._ai_details_toggle.setObjectName("SettingsAdvancedToggle")
+        self._ai_details_toggle.setText("Change models and connections")
+        self._ai_details_toggle.setCheckable(True)
+        self._ai_details_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self._ai_details_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._ai_details_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout.addWidget(self._ai_details_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+
+        # Everything technical lives behind the toggle; most people never open it.
+        details = QWidget()
+        details.setObjectName("SettingsFieldCell")
+        details_layout = QVBoxLayout(details)
+        details_layout.setContentsMargins(0, 0, 0, 0)
+        details_layout.setSpacing(Spacing.LG)
+        details.setVisible(False)
+        self._ai_details_toggle.toggled.connect(details.setVisible)
+        self._ai_details_toggle.toggled.connect(
+            lambda on: self._ai_details_toggle.setArrowType(
+                Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow
+            )
+        )
+        layout.addWidget(details)
+
+        self._build_connections_card(details_layout)
         background = QWidget()
         background_layout = QVBoxLayout(background)
         background_layout.setContentsMargins(0, 0, 0, 0)
         background_layout.setSpacing(Spacing.LG)
-        layout.addWidget(background)
+        details_layout.addWidget(background)
 
         # --- Offline -----------------------------------------------------
         self._offline_card, grid = self._add_card(
@@ -648,6 +684,73 @@ class SettingsPage(ResponsivePage):
         # --- Advanced ----------------------------------------------------
         self._build_advanced_card(background_layout)
         layout.addStretch(1)
+        for combo in (self.analysis_provider, self.ollama_model,
+                      self.embedding_provider, self.embedding_model):
+            combo.currentIndexChanged.connect(self._refresh_ai_summary)
+
+    def _build_ai_summary(self, layout):
+        """Plain-language answer to 'what AI does IDFA use, and is it private?'"""
+        _card, grid = self._add_card(
+            layout,
+            "Your AI assistant",
+            "What IDFA uses to answer questions about your evidence. "
+            "You do not need to change anything for it to work.",
+        )
+        self._ai_summary_rows = {}
+        for row, (key, heading) in enumerate((
+            ("chat", "Ask AI answers with"),
+            ("search", "Search by meaning uses"),
+            ("analysis", "Finding people, places and links uses"),
+        )):
+            title = QLabel(heading)
+            title.setProperty("fieldLabel", True)
+            value = QLabel("")
+            value.setWordWrap(True)
+            value.setProperty("aiValue", True)
+            grid.addWidget(title, row, 0)
+            grid.addWidget(value, row, 1)
+            self._ai_summary_rows[key] = value
+        grid.setColumnStretch(0, 2)
+        grid.setColumnStretch(1, 3)
+        self._ai_privacy = QLabel("")
+        self._ai_privacy.setProperty("sectionHint", True)
+        self._ai_privacy.setWordWrap(True)
+        grid.addWidget(self._ai_privacy, len(self._ai_summary_rows), 0, 1, 2)
+
+    def _refresh_ai_summary(self, *_args):
+        if not hasattr(self, "_ai_summary_rows"):
+            return
+        chat = [
+            (conn, model.id)
+            for conn in get_config().ollama.chat_connections
+            for model in conn.models
+            if model.enabled
+        ]
+        local = [m for c, m in chat if c.provider == "ollama"]
+        cloud = [m for c, m in chat if c.provider != "ollama"]
+        parts = []
+        if local:
+            parts.append(f"{', '.join(local)} on this computer")
+        if cloud:
+            parts.append(f"{', '.join(cloud)} in the cloud")
+        self._ai_summary_rows["chat"].setText("; ".join(parts) or "No model enabled yet")
+
+        embed_local = self.embedding_provider.currentData() in (None, MODE_LOCAL, "ollama")
+        self._ai_summary_rows["search"].setText(
+            f"{self.embedding_model.currentText() or 'all-minilm'} "
+            + ("on this computer" if embed_local else "in the cloud")
+        )
+        analysis_local = self.analysis_provider.currentData() == MODE_LOCAL
+        self._ai_summary_rows["analysis"].setText(
+            f"{self.ollama_model.currentText() or 'phi3:mini'} "
+            + ("on this computer" if analysis_local else "in the cloud")
+        )
+        anywhere_cloud = bool(cloud) or not embed_local or not analysis_local
+        self._ai_privacy.setText(
+            "Some parts use a cloud service, so text from your evidence is sent to that "
+            "provider when they run." if anywhere_cloud else
+            "Everything runs on this computer. Nothing from your cases is sent over the internet."
+        )
 
     def _build_connections_card(self, layout):
         _card, grid = self._add_card(
@@ -1642,7 +1745,7 @@ class SettingsPage(ResponsivePage):
         self._footer_layout.setSpacing(Spacing.SM)
 
         hint = QLabel(
-            "Save to keep edits. Appearance previews immediately; service and folder actions run immediately. Some changes may require a restart."
+            "Changes are kept when you press Save Settings."
         )
         hint.setProperty("muted", True)
         hint.setToolTip(f"Saved to {get_config_path()}")
@@ -1656,9 +1759,9 @@ class SettingsPage(ResponsivePage):
         self._footer_help = QPushButton("Save info")
         self._footer_help.setProperty("ghost", True)
         self._footer_help.setAccessibleName("Show save and restart settings guidance")
-        self._footer_help.setToolTip(hint.text())
+        self._footer_help.setToolTip(FOOTER_GUIDANCE)
         self._footer_help.clicked.connect(
-            lambda: QMessageBox.information(self, "Settings guidance", hint.text())
+            lambda: QMessageBox.information(self, "Settings guidance", FOOTER_GUIDANCE)
         )
         self._footer_layout.addWidget(self._footer_help)
 
@@ -1743,7 +1846,7 @@ class SettingsPage(ResponsivePage):
         card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
 
         body = QVBoxLayout(card)
-        body.setContentsMargins(0, Spacing.SM, 0, Spacing.MD)
+        body.setContentsMargins(Spacing.LG, Spacing.MD, Spacing.LG, Spacing.LG)
         body.setSpacing(Spacing.XS)
 
         heading = QLabel(title)
@@ -1802,7 +1905,13 @@ class SettingsPage(ResponsivePage):
             label.setMaximumWidth(210)
             grid.addWidget(label, row, 0)
             widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            grid.addWidget(widget, row, 1)
+            if isinstance(widget, (QComboBox, QAbstractSpinBox)):
+                # A dropdown or a number gains nothing from the full page width.
+                widget.setMaximumWidth(380)
+                widget.setMinimumWidth(240)
+                grid.addWidget(widget, row, 1, Qt.AlignmentFlag.AlignLeft)
+            else:
+                grid.addWidget(widget, row, 1)
             grid.setColumnStretch(0, 2)
             grid.setColumnStretch(1, 3)
             return

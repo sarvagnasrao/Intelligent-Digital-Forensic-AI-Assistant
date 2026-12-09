@@ -16,6 +16,7 @@ def test_narrow_guidance_and_provider_actions(qt_app, monkeypatch):
     page.resize(600, 700)
     page.show()
     page._switch_pane(1)
+    page._ai_details_toggle.setChecked(True)
     qt_app.processEvents()
     assert page.width() == 600
     assert page._footer_help.isVisible()

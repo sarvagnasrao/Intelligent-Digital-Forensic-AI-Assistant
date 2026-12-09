@@ -57,7 +57,7 @@ Source: "..\alembic.ini"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\pyproject.toml"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\config.example.yaml"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..nfig.shared.yaml"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\config.shared.yaml"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
 Source: "..\INSTALL_LOCAL.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\SETUP_IDFA.bat"; DestDir: "{app}"; Flags: ignoreversion

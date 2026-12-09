@@ -1561,10 +1561,7 @@ class AIAnalysisPage(ResponsivePage):
         self.range_note.hide()
         chat_layout.addWidget(self.range_note)
 
-        # Keep case-wide options above the composer; the model belongs beside
-        # the message it will be used to send.
-        options_row = QHBoxLayout()
-        options_row.setSpacing(Spacing.MD)
+        # Everything that shapes a question sits inside the composer, one row.
         self.model_combo = ChatModelCombo()
         self.model_combo.setAccessibleName("Chat model")
         self.model_combo.setFixedWidth(180)
@@ -1578,7 +1575,6 @@ class AIAnalysisPage(ResponsivePage):
         self.graph_expansion_check.setToolTip(
             "Include up to 10 active artifacts linked by confirmed entity relationships."
         )
-        options_row.addWidget(self.graph_expansion_check)
         self.cloud_consent_check = QCheckBox(
             "Allow this case's evidence text\nto be sent to configured cloud AI"
         )
@@ -1588,9 +1584,6 @@ class AIAnalysisPage(ResponsivePage):
         )
         self.cloud_consent_check.hide()
         self.cloud_consent_check.toggled.connect(self._on_cloud_consent_toggled)
-        options_row.addWidget(self.cloud_consent_check)
-        options_row.addStretch(1)
-        chat_layout.addLayout(options_row)
 
         composer = QFrame()
         composer.setObjectName("ChatComposer")
@@ -1625,6 +1618,7 @@ class AIAnalysisPage(ResponsivePage):
             "case question, including follow-ups; General chat does not retrieve evidence."
         )
         input_row.addWidget(self.mode_combo)
+        input_row.addWidget(self.graph_expansion_check)
         input_row.addStretch(1)
 
         self.send_btn = QPushButton("Send")
@@ -1632,21 +1626,24 @@ class AIAnalysisPage(ResponsivePage):
         self.send_btn.clicked.connect(self._send_or_stop)
         input_row.addWidget(self.send_btn)
         composer_layout.addLayout(input_row)
+        composer_layout.addWidget(self.cloud_consent_check)
+        footer = QHBoxLayout()
         self.model_source_hint = QLabel()
         self.model_source_hint.setWordWrap(True)
         self.model_source_hint.setTextFormat(Qt.TextFormat.PlainText)
         self.model_source_hint.setStyleSheet(f"color: {Color.TEXT_SECONDARY.name()};")
-        composer_layout.addWidget(self.model_source_hint)
+        footer.addWidget(self.model_source_hint, 1)
+        composer_layout.addLayout(footer)
         chat_layout.addWidget(composer)
 
-        self.clear_context_btn = QPushButton("Clear Context")
-        self.clear_context_btn.setProperty("secondary", True)
+        self.clear_context_btn = QPushButton("Clear chat")
+        self.clear_context_btn.setFlat(True)
         self.clear_context_btn.setToolTip(
             "Clear this case's saved chat transcript and casual-chat memory. "
             "This does not delete case data or evidence."
         )
         self.clear_context_btn.clicked.connect(self._on_clear_context)
-        answer_row.addWidget(self.clear_context_btn)
+        footer.addWidget(self.clear_context_btn)
 
         splitter.addWidget(chat_container)
 

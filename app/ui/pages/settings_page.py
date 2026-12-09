@@ -437,6 +437,15 @@ class SettingsPage(ResponsivePage):
         self.language_combo.currentIndexChanged.connect(self._preview_language)
         self._add_field(grid, 0, 1, "Language", self.language_combo)
 
+        self.ask_ai_composer_combo = QComboBox()
+        self.ask_ai_composer_combo.addItem("Minimal: question box only", "minimal")
+        self.ask_ai_composer_combo.addItem("Detailed: model, mode and options", "detailed")
+        self.ask_ai_composer_combo.setToolTip(
+            "Minimal hides the model picker, question mode, linked-entity switch and "
+            "Clear chat from the Ask AI input. Cloud consent still shows when it is needed."
+        )
+        self._add_field(grid, 1, 0, "Ask AI input", self.ask_ai_composer_combo)
+
         _card, grid = self._add_card(
             layout,
             "Background refresh",
@@ -2014,6 +2023,8 @@ class SettingsPage(ResponsivePage):
             index = combo.findData(value)
             combo.setCurrentIndex(index if index >= 0 else 0)
             combo.blockSignals(False)
+        composer_index = self.ask_ai_composer_combo.findData(config.ui.ask_ai_composer)
+        self.ask_ai_composer_combo.setCurrentIndex(max(composer_index, 0))
         self.auto_refresh_check.setChecked(config.ui.auto_refresh)
         self.refresh_interval.setValue(config.ui.refresh_interval_seconds)
         self.refresh_interval.setEnabled(config.ui.auto_refresh)
@@ -2144,6 +2155,7 @@ class SettingsPage(ResponsivePage):
         # General
         config.ui.theme = self.theme_combo.currentData() or "dark"
         config.ui.language = self.language_combo.currentData() or DEFAULT_LANGUAGE
+        config.ui.ask_ai_composer = self.ask_ai_composer_combo.currentData() or "detailed"
         config.ui.auto_refresh = self.auto_refresh_check.isChecked()
         config.ui.refresh_interval_seconds = self.refresh_interval.value()
 

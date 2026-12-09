@@ -1102,6 +1102,7 @@ class MainWindow(QMainWindow):
     def _apply_ui_settings(self) -> None:
         """Push the saved General settings into the live UI."""
         config = get_config()
+        self.nav_controller.case_shell.ai_page.apply_composer_style()
         self.auto_refresh.configure(
             config.ui.auto_refresh, config.ui.refresh_interval_seconds
         )

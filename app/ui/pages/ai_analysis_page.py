@@ -1667,6 +1667,7 @@ class AIAnalysisPage(ResponsivePage):
         self.model_source_hint.setStyleSheet(
             f"color: {Color.TEXT_MUTED.name()}; font-size: 11px; padding-left: 6px;")
         chat_layout.addWidget(self.model_source_hint)
+        self.apply_composer_style()
 
         splitter.addWidget(chat_container)
 
@@ -1852,7 +1853,19 @@ class AIAnalysisPage(ResponsivePage):
         for thread in list(self._ask_threads):
             qt_threads.stop(thread, wait_ms=1000)
 
+    def apply_composer_style(self) -> None:
+        """Show the whole options row, or only the question box (Settings > General).
+
+        Cloud consent stays visible when it is needed, in either style: it is a
+        per-case permission, not a preference.
+        """
+        detailed = getattr(get_config().ui, "ask_ai_composer", "detailed") != "minimal"
+        for widget in (self.model_combo, self.mode_combo, self.graph_expansion_check,
+                       self.clear_context_btn):
+            widget.setVisible(detailed)
+
     def refresh(self):
+        self.apply_composer_style()
         self._refresh_models()
         self._refresh_status()
 

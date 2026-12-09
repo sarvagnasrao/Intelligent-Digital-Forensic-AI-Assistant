@@ -269,6 +269,8 @@ class UIConfig(BaseModel):
     theme: str = "dark"
     font_family: str = "Inter, Segoe UI, system-ui, sans-serif"
     language: str = "English"
+    # "minimal" shows only the question box; "detailed" adds model, mode and options.
+    ask_ai_composer: str = "detailed"
     auto_refresh: bool = True
     refresh_interval_seconds: int = 30
     sidebar_width: int = 240

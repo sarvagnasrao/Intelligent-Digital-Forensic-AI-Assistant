@@ -181,6 +181,14 @@ if TYPE_CHECKING:
     from app.ui.case_loader import CaseLoader
 
 
+class EvidenceIdDelegate(QStyledItemDelegate):
+    """Shows only the evidence ID of an "ID — name" label; the tooltip has the rest."""
+
+    def initStyleOption(self, option, index):  # noqa: N802
+        super().initStyleOption(option, index)
+        option.text = option.text.split(" — ")[0]
+
+
 class ArtifactTableModel(QStandardItemModel):
     HEADERS = [
         "Artifact ID", "Type", "Name", "Evidence", "Index", "Matched",
@@ -1203,14 +1211,16 @@ class ArtifactsSearchPage(ResponsivePage):
         self.table_view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table_view.verticalHeader().setVisible(False)
         self.table_view.verticalHeader().setDefaultSectionSize(36)
-        # A row is the name, the matched passage and when the file was made;
+        # A row is the name, its evidence, the matched passage and when the file was made;
         # everything else is in the preview and the row's tooltip.
         header = self.table_view.horizontalHeader()
         header.setVisible(False)
         header.setStretchLastSection(False)
         for column in range(self.table_model.columnCount()):
-            self.table_view.setColumnHidden(column, column not in (2, 6, 8))
+            self.table_view.setColumnHidden(column, column not in (2, 3, 6, 8))
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_view.setItemDelegateForColumn(3, EvidenceIdDelegate(self.table_view))
         self.snippet_delegate = SnippetDelegate(self.table_view)
         self.table_view.setItemDelegateForColumn(6, self.snippet_delegate)
         self.table_view.setShowGrid(False)

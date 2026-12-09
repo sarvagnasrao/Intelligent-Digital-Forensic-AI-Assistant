@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QStyleOptionViewItem
 from sqlalchemy import text
 
 from app.artifacts.filters import IdentifierFilter, TimeFilter
@@ -111,12 +112,18 @@ def test_filter_chips_are_present(page):
 def test_row_shows_name_snippet_and_local_time(page):
     table = page.table_view
     shown = [c for c in range(page.table_model.columnCount()) if not table.isColumnHidden(c)]
-    assert [page.table_model.HEADERS[c] for c in shown] == ["Name", "Excerpt", "Created"]
+    assert [page.table_model.HEADERS[c] for c in shown] == ["Name", "Evidence", "Excerpt", "Created"]
     model = page.table_model
     assert model.item(0, 2).text() == "a.txt"
     assert model.item(0, 8).text() == format_local(WHEN, "%d %b %Y %H:%M")
     assert model.item(1, 8).text() == ""
     assert table.itemDelegateForColumn(6) is page.snippet_delegate
+    # Two evidence items can hold a file of the same name: the row says which.
+    shown_text = model.index(0, 3).data(Qt.ItemDataRole.DisplayRole)
+    assert " — " in shown_text  # the model keeps the full label for tooltips and copying
+    option = QStyleOptionViewItem()
+    table.itemDelegateForColumn(3).initStyleOption(option, model.index(0, 3))
+    assert " — " not in option.text
 
 
 def test_matches_are_found_without_regard_to_case():

@@ -629,6 +629,9 @@ class FindingsPage(ResponsivePage):
             self.table_model.populate(findings)
             self._show(None)
             self._select(open_ref)
+            # Opening on blank boxes tells the investigator nothing; read the first.
+            if not self.table_view.selectionModel().hasSelection() and self.table_model.rowCount():
+                self.table_view.selectRow(0)
         except Exception as exc:
             QMessageBox.warning(self, "Could not load findings", str(exc))
 

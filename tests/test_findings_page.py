@@ -247,3 +247,20 @@ def test_automatic_refresh_keeps_the_open_finding(finding_page):
 
     assert page._selected_finding().id == first.id
     assert page.detail_pane.edit_btn.isEnabled()
+
+
+def test_the_page_opens_on_the_newest_finding_not_on_blank_boxes(finding_page):
+    from app.findings.models import Finding
+
+    page, session, case, user, _artifact, _dest = finding_page
+    for title in ("older", "newer"):
+        session.add(Finding(finding_id=f"FND-{title}", case_id=case.id, title=title,
+                            description="d", created_by_id=user.id))
+    session.commit()
+
+    page.refresh()
+
+    rows = page.table_view.selectionModel().selectedRows()
+    assert len(rows) == 1
+    assert page.table_model.item(rows[0].row(), 0).text() == page.table_model.item(0, 0).text()
+    assert page._selected_finding() is not None

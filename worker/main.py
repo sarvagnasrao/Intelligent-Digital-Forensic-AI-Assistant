@@ -123,7 +123,7 @@ class GenerateRequest(BaseModel):
     case_reference: str = ""
     case_title: str = ""
     conversation_history: list[dict[str, str]] = Field(default_factory=list)
-    max_tokens: int = 2048
+    max_tokens: int = 700
     context_window_tokens: int = 8192
     timeout_seconds: int = 3600
     temperature: float = 0.1

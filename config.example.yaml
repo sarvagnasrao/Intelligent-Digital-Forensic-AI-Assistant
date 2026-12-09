@@ -61,7 +61,7 @@ ollama:
   # needs roughly 384 KiB of key/value cache per token, so a 131072-token window
   # asks for ~48 GiB and the model fails to load. Keep the window at 8192 for a
   # laptop; IDFA_MAX_CONTEXT_TOKENS raises the worker's ceiling if needed.
-  max_tokens: 2048
+  max_tokens: 700
   context_window_tokens: 8192
   # Chat model catalogs offered by AI Analysis. Omit either list to derive it
   # from model / cloud_model above; an explicit [] keeps that side empty.

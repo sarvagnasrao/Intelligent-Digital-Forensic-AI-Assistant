@@ -1146,7 +1146,7 @@ class SettingsPage(ResponsivePage):
         self.ai_max_tokens = QSpinBox()
         self.ai_max_tokens.setRange(256, 8192)
         self.ai_max_tokens.setSingleStep(256)
-        self.ai_max_tokens.setValue(2048)
+        self.ai_max_tokens.setValue(700)
         self._add_field(grid, 1, 1, "Max output tokens", self.ai_max_tokens)
 
         self.ai_context_tokens = QSpinBox()

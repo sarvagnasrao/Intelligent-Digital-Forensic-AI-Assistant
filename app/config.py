@@ -132,7 +132,7 @@ class OllamaConfig(BaseModel):
     # phi3:mini needs about 384 KiB of key/value cache per token. The values
     # below keep it near 5 GiB, which a demo laptop can load; larger windows
     # fail with an out-of-memory error before the first token is generated.
-    max_tokens: int = 2048
+    max_tokens: int = 700
     context_window_tokens: int = 8192
     provider: str = "ollama"
     cloud_base_url: str = "https://api.openai.com/v1"

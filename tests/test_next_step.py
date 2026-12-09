@@ -158,3 +158,20 @@ def test_an_integrity_failure_beats_every_later_action(case_factory):
     _report(case_factory, datetime(2026, 1, 1, 11, 0))
     case_factory.evidence(status=EvidenceStatus.INTEGRITY_FAILED)
     assert _named(_step(case_factory)) == ("Resolve integrity issues", "evidence", "evidence")
+
+
+def test_more_actions_lists_other_work_that_can_be_done_now(case_factory):
+    """Findings can be reviewed while evidence is still waiting for its check."""
+    case_factory = case_factory()
+    case_factory.evidence(status=EvidenceStatus.REGISTERED)
+    _finding(case_factory, FindingStatus.DRAFT)
+    overview = CaseService(case_factory.session).get_case_overview(case_factory.case.id)
+
+    assert overview["next_action"]["title"] == "Verify evidence integrity"
+    assert [a["title"] for a in overview["more_actions"]] == ["Review case findings"]
+
+
+def test_more_actions_is_empty_when_there_is_only_one_thing_to_do(case_factory):
+    case_factory = case_factory()
+    overview = CaseService(case_factory.session).get_case_overview(case_factory.case.id)
+    assert overview["more_actions"] == []

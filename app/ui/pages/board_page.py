@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 _STACK_BELOW = 1100  # page width under which the right column moves below the map
 _RECORD_ROWS = 6
+_MORE_ROWS = 4
 _UNBOUNDED = 16777215  # Qt's QWIDGETSIZE_MAX
 _PARTS = (("evidence", "Evidence"), ("examine", "Examine"), ("index", "Index"),
           ("findings", "Findings"), ("report", "Report"))
@@ -197,6 +198,23 @@ class BoardPage(ResponsivePage):
         self.stage_list = _label()
         self.stage_list.hide()
         layout.addWidget(self.stage_list)
+        self.more_box = QWidget()
+        more = QVBoxLayout(self.more_box)
+        more.setContentsMargins(0, 0, 0, 0)
+        more.setSpacing(Spacing.XS)
+        more.addWidget(_label("Also to do", "Faint"))
+        self.more_buttons: list[QPushButton] = []
+        self._more_pool: list[QPushButton] = []
+        for _ in range(_MORE_ROWS):
+            button = QPushButton()
+            button.setProperty("secondary", True)
+            button.hide()
+            button.clicked.connect(
+                lambda _=False, b=button: self.next_action_requested.emit(b.property("key")))
+            more.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+            self._more_pool.append(button)
+        self.more_box.hide()
+        layout.addWidget(self.more_box)
         return card
 
     def _build_inspector(self) -> QWidget:
@@ -285,6 +303,7 @@ class BoardPage(ResponsivePage):
                            "detail": ""})
             self.step_button.hide()
             self.set_stages({})
+            self.set_more([])
             self.set_history({})
         self.refresh()
 
@@ -320,6 +339,7 @@ class BoardPage(ResponsivePage):
     def _on_overview(self, overview: dict) -> None:
         self._stats = overview["stats"]
         self.set_step(overview["next_action"])
+        self.set_more(overview.get("more_actions", []))
         self.set_stages(overview["workflow"])
         self.set_history(overview["stats"])
         # An empty map that arrived first chose its words without these counts.
@@ -352,6 +372,19 @@ class BoardPage(ResponsivePage):
             strip.style().unpolish(strip)
             strip.style().polish(strip)
             label.setText(f"{name}\n{state.title()}")
+
+    def set_more(self, actions: list[dict]) -> None:
+        """Other work that can be done now, besides the main step."""
+        self.more_buttons = []
+        for button, item in zip(self._more_pool, actions[:_MORE_ROWS], strict=False):
+            button.setText(item["title"])
+            button.setToolTip(item.get("detail", ""))
+            button.setProperty("key", item["key"])
+            button.show()
+            self.more_buttons.append(button)
+        for button in self._more_pool[len(self.more_buttons):]:
+            button.hide()
+        self.more_box.setVisible(bool(self.more_buttons))
 
     def set_stages(self, workflow: dict) -> None:
         """List the stages that are running or have a problem."""

@@ -126,6 +126,22 @@ def test_the_five_part_bar_says_where_the_case_is(qt_app, part, states):
     page.deleteLater()
 
 
+def test_other_work_is_listed_and_opens_its_page(qt_app):
+    page = BoardPage()
+    page.set_more([
+        {"key": "findings", "title": "Review case findings", "detail": "2 finding(s) need review."},
+    ])
+    routes = []
+    page.next_action_requested.connect(routes.append)
+    assert page.more_box.isHidden() is False
+    assert [b.text() for b in page.more_buttons] == ["Review case findings"]
+    page.more_buttons[0].click()
+    assert routes == ["findings"]
+    page.set_more([])
+    assert page.more_box.isHidden()
+    page.deleteLater()
+
+
 def test_stage_problems_are_listed_under_the_card(qt_app):
     page = BoardPage()
     page.set_stages({

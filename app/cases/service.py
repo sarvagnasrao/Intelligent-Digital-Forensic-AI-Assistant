@@ -437,6 +437,37 @@ class CaseService:
                 "report", "reports", "Generate a case report",
                 "Core processing is up to date. Reporting is optional.")
 
+        # Work that can be done now besides the main step; the main step's own
+        # order stays as it is, so these are only offered, never required first.
+        more = []
+        unchecked = evidence_count - verified_count - failed_integrity_count
+        unexamined = examinable_count - examined_evidence_count
+        if failed_integrity_count:
+            more.append(action(
+                "evidence", "evidence", "Resolve integrity issues",
+                f"{failed_integrity_count} evidence item(s) failed an integrity check."))
+        if unchecked > 0:
+            more.append(action(
+                "evidence", "evidence", "Verify evidence integrity",
+                f"Verify {unchecked} active evidence item(s)."))
+        if failed_job_count:
+            more.append(action(
+                "examine", "examination", "Review failed examinations",
+                f"{failed_job_count} examination job(s) failed or were interrupted."))
+        if verified_count == evidence_count and unexamined > 0:
+            more.append(action(
+                "examine", "examination", "Examine remaining evidence",
+                f"{unexamined} active evidence item(s) still need examination."))
+        if indexed_count < searchable_count:
+            more.append(action(
+                "index", "artifacts", "Index extracted text",
+                f"{searchable_count - indexed_count} text-bearing artifact(s) unindexed."))
+        if review_count:
+            more.append(action(
+                "findings", "findings", "Review case findings",
+                f"{review_count} finding(s) need investigator review."))
+        more_actions = [item for item in more if item["title"] != next_action["title"]]
+
         activity = self.session.execute(
             select(AuditEvent)
             .where(AuditEvent.case_id == case_id)
@@ -464,6 +495,7 @@ class CaseService:
             },
             "workflow": workflow,
             "next_action": next_action,
+            "more_actions": more_actions,
             "activity": [
                 {
                     "action": activity_labels.get(

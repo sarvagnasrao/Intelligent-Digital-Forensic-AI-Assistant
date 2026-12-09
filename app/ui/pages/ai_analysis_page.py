@@ -1928,12 +1928,13 @@ class AIAnalysisPage(ResponsivePage):
             )
             provider = connection.provider if connection else (selection[0] if selection else None)
             if provider == "ollama":
-                source = f"On this computer · {selection[1]}"
+                source = f"Answers come from {selection[1]} on this computer."
             elif provider == "openai":
-                source = f"Cloud · {selection[1]} · evidence leaves this computer"
+                source = (f"Answers come from {selection[1]} in the cloud, "
+                          "so case text you ask about is sent to the provider.")
             else:
-                source = "No chat model selected"
-            self.model_source_hint.setText(f"{source}  ·  AI output is unverified")
+                source = "No chat model selected."
+            self.model_source_hint.setText(f"{source} Check AI output against the evidence.")
         if isinstance(self.model_combo, QComboBox):
             getter = getattr(self.nav, "get_current_user", None)
             user = getter() if callable(getter) else None

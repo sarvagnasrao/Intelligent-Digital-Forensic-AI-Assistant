@@ -438,11 +438,11 @@ class SettingsPage(ResponsivePage):
         self._add_field(grid, 0, 1, "Language", self.language_combo)
 
         self.ask_ai_composer_combo = QComboBox()
-        self.ask_ai_composer_combo.addItem("Minimal: question box only", "minimal")
-        self.ask_ai_composer_combo.addItem("Detailed: model, mode and options", "detailed")
+        self.ask_ai_composer_combo.addItem("Minimal (question box only)", "minimal")
+        self.ask_ai_composer_combo.addItem("Detailed (model, mode and options)", "detailed")
         self.ask_ai_composer_combo.setToolTip(
-            "Minimal hides the model picker, question mode, linked-entity switch and "
-            "Clear chat from the Ask AI input. Cloud consent still shows when it is needed."
+            "Minimal hides the model picker, question mode, Follow links and Clear chat. "
+            "The cloud consent checkbox stays whenever a cloud provider is set up."
         )
         self._add_field(grid, 1, 0, "Ask AI input", self.ask_ai_composer_combo)
 

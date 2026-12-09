@@ -278,11 +278,15 @@ class BoardPage(ResponsivePage):
         )
         self._columns.setDirection(direction)
         # Beside the map the right column may be taller than the window; the map
-        # must not stretch with it, or its centre ends up below the fold.
+        # must not stretch past the window, or its centre ends up below the fold.
         beside = direction == QBoxLayout.Direction.LeftToRight
         room = self.scroll_area.viewport().height() - 2 * Spacing.SM
-        self.map_panel.setMaximumHeight(
-            max(room, self.map_panel.minimumSizeHint().height()) if beside else _UNBOUNDED)
+        # A top-aligned widget is held to its size hint, so pin the height: as tall
+        # as the column beside it, but never taller than the window.
+        target = max(self.map_panel.minimumSizeHint().height(),
+                     min(room, self.side.sizeHint().height()))
+        self.map_panel.setMinimumHeight(target if beside else 0)
+        self.map_panel.setMaximumHeight(target if beside else _UNBOUNDED)
         self._columns.setAlignment(
             self.map_panel, Qt.AlignmentFlag.AlignTop if beside else Qt.AlignmentFlag(0))
 

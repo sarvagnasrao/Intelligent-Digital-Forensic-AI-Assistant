@@ -522,3 +522,14 @@ def test_a_failed_overview_does_not_claim_the_case_has_no_evidence(qt_app, case)
     page._on_map(None)
     assert "Add evidence" not in page.map._message.text()
     assert not page.empty_button.isVisible()
+
+
+def test_the_map_fills_the_height_of_the_column_beside_it(qt_app, case):
+    linked_case(case)
+    page = board(qt_app, case, 1300)
+    page.resize(1300, 900)
+    qt_app.processEvents()
+    page.resize(1300, 901)
+    qt_app.processEvents()
+    assert page.map_panel.height() >= page.side.sizeHint().height() - 4
+    page.close()

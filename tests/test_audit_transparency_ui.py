@@ -4,7 +4,9 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from app.ui.pages.audit_page import AuditPage, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QFileDialog
+
+from app.ui.pages.audit_page import AuditPage, QMessageBox
 
 
 def audit_event(event_id, username, result="success"):

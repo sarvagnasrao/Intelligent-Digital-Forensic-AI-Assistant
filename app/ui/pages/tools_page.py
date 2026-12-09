@@ -8,20 +8,34 @@ from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtGui import QFont, QStandardItem, QStandardItemModel, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTableView, QHeaderView,
-    QPushButton, QProgressBar, QMessageBox, QTabWidget,
-    QTextEdit, QGroupBox, QLineEdit, QComboBox, QDialog,
-    QDialogButtonBox, QFileDialog
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QTableView,
+    QTabWidget,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
 )
-from PySide6.QtCore import Qt, QThread, Signal, QObject
-from PySide6.QtGui import QStandardItemModel, QStandardItem, QFont, QTextCursor
 
-from app.ui.base import ResponsivePage
-from app.ui.theme.tokens import Color, Spacing, Typography
 from app.config import get_config
 from app.db.backup import backup_database, restore_database
+from app.ui.base import ResponsivePage
+from app.ui.file_dialogs import open_file, save_file
+from app.ui.theme.tokens import Color, Spacing, Typography
 
 if TYPE_CHECKING:
     from app.db.session import session_scope
@@ -417,6 +431,7 @@ class ToolsPage(ResponsivePage):
     def _refresh_sysinfo(self):
         try:
             import platform
+
             import psutil
 
             info = [
@@ -487,8 +502,9 @@ class DiagnosticWorker(QObject):
 
     def _check_database(self):
         try:
-            from app.db.session import init_db, get_engine
             from sqlalchemy import text
+
+            from app.db.session import get_engine, init_db
             engine = get_engine()
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
@@ -562,6 +578,7 @@ class DiagnosticWorker(QObject):
         """Semantic search needs the embedding model pulled in Ollama."""
         try:
             import httpx
+
             from app.ai.embeddings import model_id
 
             config = get_config()
@@ -710,7 +727,7 @@ class DatabaseManagementDialog(QDialog):
         layout.addWidget(btn_box)
 
     def _browse_backup(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Backup Database", "idfa_backup.db", "SQLite (*.db *.sqlite)")
+        path, _ = save_file(self, "Backup Database", "idfa_backup.db", "SQLite (*.db *.sqlite)")
         if path:
             self.backup_path.setText(path)
 
@@ -726,7 +743,7 @@ class DatabaseManagementDialog(QDialog):
             QMessageBox.critical(self, "Error", f"Backup failed: {e}")
 
     def _restore_database(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Restore Database", "", "SQLite (*.db *.sqlite)")
+        path, _ = open_file(self, "Restore Database", "", "SQLite (*.db *.sqlite)")
         if path:
             reply = QMessageBox.warning(self, "Confirm Restore",
                 "This will overwrite the current database. Continue?",
@@ -775,8 +792,9 @@ class DatabaseManagementDialog(QDialog):
 
     def _vacuum_db(self):
         try:
-            from app.db.session import get_engine
             from sqlalchemy import text
+
+            from app.db.session import get_engine
             engine = get_engine()
             with engine.connect() as conn:
                 conn.execute(text("VACUUM"))
@@ -786,8 +804,9 @@ class DatabaseManagementDialog(QDialog):
 
     def _analyze_db(self):
         try:
-            from app.db.session import get_engine
             from sqlalchemy import text
+
+            from app.db.session import get_engine
             engine = get_engine()
             with engine.connect() as conn:
                 conn.execute(text("ANALYZE"))
@@ -896,8 +915,9 @@ class CacheManagementDialog(QDialog):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if reply == QMessageBox.StandardButton.Yes:
             try:
-                from app.config import get_config
                 import shutil
+
+                from app.config import get_config
                 config = get_config()
                 cache_dir = Path(config.app.data_dir) / "cache"
                 if cache_dir.exists():
@@ -1030,6 +1050,7 @@ class SystemInfoDialog(QDialog):
     def _load_info(self):
         import platform
         import sys
+
         import psutil
 
         info = []

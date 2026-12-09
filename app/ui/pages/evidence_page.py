@@ -32,7 +32,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -63,6 +62,7 @@ from app.evidence.models import (
 from app.evidence.service import EvidenceService
 from app.ui import qt_threads
 from app.ui.base import CaseContext, ResponsivePage, file_tag
+from app.ui.file_dialogs import choose_folder, open_file, save_file
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
 from app.util.export import csv_safe
@@ -407,7 +407,7 @@ class RegisterEvidenceDialog(QDialog):
         layout.addRow(buttons)
 
     def _browse_file(self):
-        path, _ = QFileDialog.getOpenFileName(
+        path, _ = open_file(
             self,
             "Select Evidence File",
             "",
@@ -420,7 +420,7 @@ class RegisterEvidenceDialog(QDialog):
     def _browse_folder(self):
         QMessageBox.warning(self, "Folder intake unavailable", "Bulk and folder intake is temporarily disabled pending forensic integrity fixes. Register one item at a time.")
         return
-        folder = QFileDialog.getExistingDirectory(self, "Select Evidence Folder")
+        folder = choose_folder(self, "Select Evidence Folder")
         if folder:
             paths = []
             def safe_entry(path):
@@ -1976,7 +1976,7 @@ class EvidencePage(ResponsivePage):
         if user is None:
             return
 
-        destination = QFileDialog.getExistingDirectory(
+        destination = choose_folder(
             self, "Export a verified copy to…"
         )
         if not destination:
@@ -2252,7 +2252,7 @@ class EvidencePage(ResponsivePage):
         if user is None:
             return
         tag = file_tag(self.case_context.case_id_str, self.case_context.case_id)
-        path, selected_filter = QFileDialog.getSaveFileName(
+        path, selected_filter = save_file(
             self,
             "Export evidence manifest",
             f"evidence_manifest_{tag}.csv",

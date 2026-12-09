@@ -3,6 +3,7 @@ test_bulk_intake_disabled_ui.py covers the switched-off behaviour."""
 from pathlib import Path
 
 import pytest
+from PySide6.QtWidgets import QFileDialog
 
 BULK_OFF = pytest.mark.skip(reason="bulk intake disabled pending forensic integrity fixes")
 
@@ -26,7 +27,7 @@ def test_folder_selection_skips_reparse_points(qt_app, tmp_path, monkeypatch):
                                    st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
         return info
     monkeypatch.setattr(Path, "lstat", lstat)
-    monkeypatch.setattr(evidence_page.QFileDialog, "getExistingDirectory", lambda *args: str(tmp_path))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(tmp_path))
     dialog = evidence_page.RegisterEvidenceDialog()
     dialog._browse_folder()
     assert dialog.source_paths == [str(safe)]

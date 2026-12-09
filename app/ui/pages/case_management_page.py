@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -34,6 +33,7 @@ from app.audit.service import record_export
 from app.auth.models import User, UserRole
 from app.cases.service import CaseService
 from app.ui.base import OutlineIcon, ResponsivePage, StatCard
+from app.ui.file_dialogs import save_file
 from app.ui.theme.tokens import Color, Spacing, Typography
 from app.util.export import csv_safe, iso_utc
 from app.util.time import format_local_date, format_with_zone
@@ -655,13 +655,16 @@ class CaseManagementPage(ResponsivePage):
         self._apply_filters()
 
     def _export_cases_selected(self):
-        """Export selected cases to CSV."""
+        """Export the selected cases, or the whole visible list when none is selected."""
         selection = self.table_view.selectionModel().selectedRows()
         if not selection:
-            QMessageBox.warning(self, "No Selection", "Please select cases to export.")
+            selection = [self.proxy_model.index(row, 0)
+                         for row in range(self.proxy_model.rowCount())]
+        if not selection:
+            QMessageBox.warning(self, "No Cases", "There are no cases to export.")
             return
 
-        path, _ = QFileDialog.getSaveFileName(
+        path, _ = save_file(
             self, "Export Cases", "cases_export.csv", "CSV Files (*.csv)"
         )
         if not path:
@@ -704,7 +707,7 @@ class CaseManagementPage(ResponsivePage):
                 writer.writeheader()
                 writer.writerows(rows)
 
-            message = f"Exported {len(rows)} cases to {path}"
+            message = f"Exported {len(rows)} case{'' if len(rows) == 1 else 's'} to {path}"
             with session_scope() as session:
                 recorded = [
                     record_export(
@@ -1012,7 +1015,7 @@ class CaseManagementPage(ResponsivePage):
             QMessageBox.critical(self, "Error", f"Failed to restore case: {exc}")
 
     def _export_case(self, case):
-        path, _ = QFileDialog.getSaveFileName(
+        path, _ = save_file(
             self, "Export Case", f"{case.case_id}_export.json", "JSON Files (*.json)"
         )
         if not path:

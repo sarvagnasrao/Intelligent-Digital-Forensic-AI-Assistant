@@ -416,6 +416,7 @@ def test_detail_pane_copy_action_reaches_the_clipboard(qt_app, page, case_user):
 
 
 def test_manifest_export_writes_csv_and_json(page, case_user, tmp_path, monkeypatch):
+    from app.ui import file_dialogs
     from app.ui.pages import evidence_page
 
     _case, _user, evidence = case_user
@@ -428,7 +429,7 @@ def test_manifest_export_writes_csv_and_json(page, case_user, tmp_path, monkeypa
         def getSaveFileName(*_args, **_kwargs):
             return str(_Dialogs.target), _Dialogs.filter
 
-    monkeypatch.setattr(evidence_page, "QFileDialog", _Dialogs)
+    monkeypatch.setattr(file_dialogs, "QFileDialog", _Dialogs)
     monkeypatch.setattr(
         evidence_page.QMessageBox, "information",
         staticmethod(lambda *args, **kwargs: None),

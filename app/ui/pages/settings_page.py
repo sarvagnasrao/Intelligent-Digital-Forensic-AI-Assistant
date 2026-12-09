@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -46,7 +45,6 @@ from app.config import (
     AIModelConfig,
     cloud_api_key,
     connection_api_key,
-    database_path,
     describe_layout_paths,
     free_space_bytes,
     get_config,
@@ -60,6 +58,7 @@ from app.i18n import DEFAULT_LANGUAGE, LanguageManager, available_languages, tr
 from app.ui import qt_threads
 from app.ui.base import ResponsivePage
 from app.ui.dialogs.data_folder_dialog import ChangeDataFolderDialog
+from app.ui.file_dialogs import save_file
 from app.ui.theme.manager import ThemeManager
 from app.ui.theme.tokens import Spacing, Typography
 from app.util import services
@@ -2139,7 +2138,7 @@ class SettingsPage(ResponsivePage):
             )
 
     def _on_backup_db(self):
-        path, _ = QFileDialog.getSaveFileName(
+        path, _ = save_file(
             self, "Backup Database", "idfa_backup.db", "SQLite Database (*.db *.sqlite)"
         )
         if path:

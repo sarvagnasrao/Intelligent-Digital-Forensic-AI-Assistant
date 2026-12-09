@@ -155,3 +155,19 @@ def test_report_timestamps_carry_their_utc_offset(config_home):
     story = ReportGenerator()._build_audit_section([event])
     table = next(item for item in story if hasattr(item, "_cellvalues"))
     assert table._cellvalues[1][0].getPlainText() == "2026-01-01 05:30 UTC+05:30"
+
+
+def test_case_list_export_without_selection_exports_the_visible_list(
+    case_page, tmp_path, monkeypatch  # noqa: F811
+):
+    page, session, _user, case = case_page
+    page.refresh()
+    page.table_view.clearSelection()
+    target = tmp_path / "all.csv"
+    messages = _dialogs(monkeypatch, target)
+
+    page._export_cases_selected()
+
+    assert [kind for kind, _ in messages] == ["information"], messages
+    assert "1 case " in messages[0][1]
+    assert [r["Case ID"] for r in _csv_rows(target)] == [case.case_id]

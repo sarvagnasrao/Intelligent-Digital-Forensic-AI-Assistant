@@ -4,7 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QFileDialog, QPushButton
 
 from app.ui.pages import evidence_page
 
@@ -15,7 +15,7 @@ def test_export_offers_no_cancel_and_finishes_cleanly(qt_app, monkeypatch):
     page._require_writer = lambda: SimpleNamespace(id=1)
     page._track = lambda thread: None
     monkeypatch.setattr(evidence_page, "_ExportThread", MagicMock())
-    monkeypatch.setattr(evidence_page.QFileDialog, "getExistingDirectory",
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory",
                         lambda *args: "out")
 
     page._on_export()

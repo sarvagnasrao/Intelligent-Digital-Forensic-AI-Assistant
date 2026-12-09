@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QDateEdit,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -37,6 +36,7 @@ from app.audit.models import AuditEvent
 from app.audit.service import audit_row, custody_row, record_export
 from app.evidence.models import CustodyEvent, Evidence
 from app.ui.base import CaseContext, ResponsivePage, file_tag, fit_columns
+from app.ui.file_dialogs import save_file
 from app.ui.layouts import configure_detail_pane, configure_detail_splitter
 from app.ui.theme.tokens import Color, Spacing, Typography
 from app.util.export import csv_safe
@@ -667,7 +667,7 @@ class AuditPage(ResponsivePage):
             QMessageBox.information(self, "Nothing to export", "No records are displayed in this tab. Adjust the filters or refresh to check for records.")
             return
         case_tag = file_tag(self.case_context.case_id_str, self.case_context.case_id)
-        path, selected_filter = QFileDialog.getSaveFileName(
+        path, selected_filter = save_file(
             self,
             "Export case history",
             f"{case_tag}_{export_type}.json",

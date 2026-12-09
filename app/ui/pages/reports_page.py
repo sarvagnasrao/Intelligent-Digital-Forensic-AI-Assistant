@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QObject, QThread, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -19,16 +19,15 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QLayout,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -49,6 +48,7 @@ from app.reports.templates import (
 )
 from app.ui import qt_threads
 from app.ui.base import CaseContext, ResponsivePage, fit_columns
+from app.ui.file_dialogs import open_file, save_file
 from app.ui.theme.tokens import Color, Spacing, Typography
 from app.util.time import format_local_date
 
@@ -298,7 +298,7 @@ class ReportGenerateDialog(QDialog):
     def _on_upload_template(self) -> None:
         if self.service is None:
             return
-        path, _ = QFileDialog.getOpenFileName(
+        path, _ = open_file(
             self, "Upload Report Template", "", TEMPLATE_FILTER
         )
         if not path:
@@ -526,7 +526,7 @@ class ReportTemplatesDialog(QDialog):
 
     # --------------------------------------------------------------- actions
     def _on_upload(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
+        path, _ = open_file(
             self, "Upload Report Template", "", TEMPLATE_FILTER
         )
         if not path:
@@ -551,7 +551,7 @@ class ReportTemplatesDialog(QDialog):
         if template is None:
             return
         suggested = re.sub(r"[^A-Za-z0-9_-]+", "-", template.name).strip("-") or "report-template"
-        path, _ = QFileDialog.getSaveFileName(
+        path, _ = save_file(
             self, "Save Report Template", f"{suggested}.json", "IDFA template (*.json)"
         )
         if not path:
@@ -993,7 +993,7 @@ class ReportsPage(ResponsivePage):
         if not report.file_path or not Path(report.file_path).exists():
             QMessageBox.warning(self, "Not Found", "Report file not found")
             return
-        save_path, _ = QFileDialog.getSaveFileName(
+        save_path, _ = save_file(
             self, "Export Report", f"{report.report_id}.pdf", "PDF Files (*.pdf)"
         )
         if not save_path:

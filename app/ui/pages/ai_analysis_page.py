@@ -1564,8 +1564,8 @@ class AIAnalysisPage(ResponsivePage):
         # Everything that shapes a question sits inside the composer, one row.
         self.model_combo = ChatModelCombo()
         self.model_combo.setAccessibleName("Chat model")
-        self.model_combo.setMinimumWidth(210)
-        self.model_combo.setMaximumWidth(380)
+        self.model_combo.setFixedWidth(250)
+        self.model_combo.setMaximumWidth(320)
         self.model_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.model_combo.setToolTip(
@@ -1590,28 +1590,45 @@ class AIAnalysisPage(ResponsivePage):
 
         composer = QFrame()
         composer.setObjectName("ChatComposer")
+        muted = Color.TEXT_SECONDARY.name()
         composer.setStyleSheet(
             "QFrame#ChatComposer { background: transparent; "
-            "border: 1px solid palette(mid); border-radius: 12px; }"
-            "QFrame#ChatComposer QLineEdit { background: transparent; border: none; }"
+            "border: 1px solid palette(mid); border-radius: 14px; }"
+            "QFrame#ChatComposer QLineEdit { background: transparent; border: none; "
+            "font-size: 14px; }"
+            # The toolbar controls read as text, not as form fields.
+            f"QFrame#ChatComposer QComboBox {{ background: transparent; border: none; "
+            f"color: {muted}; padding: 3px 8px; font-size: 12px; border-radius: 6px; }}"
+            "QFrame#ChatComposer QComboBox:hover { background: rgba(127,127,127,0.16); }"
+            "QFrame#ChatComposer QComboBox::drop-down { border: none; width: 14px; }"
+            f"QFrame#ChatComposer QCheckBox {{ color: {muted}; font-size: 12px; spacing: 6px; }}"
+            f"QFrame#ChatComposer QPushButton[ghost=\"true\"] {{ color: {muted}; "
+            "font-size: 12px; padding: 3px 8px; border: none; }"
         )
         composer_layout = QVBoxLayout(composer)
-        composer_layout.setContentsMargins(14, 8, 10, 8)
-        composer_layout.setSpacing(6)
+        composer_layout.setContentsMargins(14, 10, 10, 8)
+        composer_layout.setSpacing(4)
+
+        # Row 1: the question and Send, nothing else.
         self.input_edit = HistoryLineEdit()
-        self.input_edit.setPlaceholderText(
-            "Chat naturally, or ask me to look into this case..."
-        )
+        self.input_edit.setPlaceholderText("Ask about this case…")
         self.input_edit.setToolTip(
             "Chat naturally. When you ask about this case, I’ll search its examined evidence. "
             "Press Enter or Send. Use Up and Down to recall previous questions."
         )
         self.input_edit.returnPressed.connect(self._on_send)
-        self.input_edit.setMinimumHeight(40)
-        composer_layout.addWidget(self.input_edit)
-        input_row = QHBoxLayout()
-        input_row.setSpacing(Spacing.SM)
-        input_row.addWidget(self.model_combo, 1)
+        self.input_edit.setMinimumHeight(36)
+        self.send_btn = QPushButton("Send")
+        self.send_btn.setProperty("primary", True)
+        self.send_btn.setToolTip("Send your message to the selected AI model.")
+        self.send_btn.clicked.connect(self._send_or_stop)
+        question_row = QHBoxLayout()
+        question_row.setSpacing(Spacing.SM)
+        question_row.addWidget(self.input_edit, 1)
+        question_row.addWidget(self.send_btn)
+        composer_layout.addLayout(question_row)
+
+        # Row 2: quiet options. Model and mode are plain text until hovered.
         self.mode_combo = QComboBox()
         self.mode_combo.setAccessibleName("Question mode")
         self.mode_combo.addItem("Auto", "auto")
@@ -1621,28 +1638,8 @@ class AIAnalysisPage(ResponsivePage):
             "Auto uses keywords to choose a mode. Select Search evidence for any "
             "case question, including follow-ups; General chat does not retrieve evidence."
         )
-        self.mode_combo.setFixedWidth(150)
-        input_row.addWidget(self.mode_combo)
-        input_row.addSpacing(Spacing.SM)
-        input_row.addWidget(self.graph_expansion_check)
-        input_row.addStretch(0)
-
-        self.send_btn = QPushButton("Send")
-        self.send_btn.setToolTip("Send your message to the selected AI model.")
-        self.send_btn.clicked.connect(self._send_or_stop)
-        input_row.addWidget(self.send_btn)
-        composer_layout.addLayout(input_row)
-        composer_layout.addWidget(self.cloud_consent_check)
-        footer = QHBoxLayout()
-        self.model_source_hint = QLabel()
-        self.model_source_hint.setWordWrap(True)
-        self.model_source_hint.setTextFormat(Qt.TextFormat.PlainText)
-        self.model_source_hint.setStyleSheet(
-            f"color: {Color.TEXT_SECONDARY.name()}; font-size: 11px;")
-        footer.addWidget(self.model_source_hint, 1)
-        composer_layout.addLayout(footer)
-        chat_layout.addWidget(composer)
-
+        self.mode_combo.setFixedWidth(130)
+        self.cloud_consent_check.setText("Share evidence with cloud AI")
         self.clear_context_btn = QPushButton("Clear chat")
         self.clear_context_btn.setFlat(True)
         self.clear_context_btn.setProperty("ghost", True)
@@ -1652,7 +1649,24 @@ class AIAnalysisPage(ResponsivePage):
             "This does not delete case data or evidence."
         )
         self.clear_context_btn.clicked.connect(self._on_clear_context)
-        footer.addWidget(self.clear_context_btn)
+        options_row = QHBoxLayout()
+        options_row.setSpacing(Spacing.SM)
+        options_row.addWidget(self.model_combo)
+        options_row.addWidget(self.mode_combo)
+        options_row.addWidget(self.graph_expansion_check)
+        options_row.addWidget(self.cloud_consent_check)
+        options_row.addStretch(1)
+        options_row.addWidget(self.clear_context_btn)
+        composer_layout.addLayout(options_row)
+        chat_layout.addWidget(composer)
+
+        # One faint line under the box: where answers come from and the caveat.
+        self.model_source_hint = QLabel()
+        self.model_source_hint.setWordWrap(True)
+        self.model_source_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.model_source_hint.setStyleSheet(
+            f"color: {Color.TEXT_MUTED.name()}; font-size: 11px; padding-left: 6px;")
+        chat_layout.addWidget(self.model_source_hint)
 
         splitter.addWidget(chat_container)
 

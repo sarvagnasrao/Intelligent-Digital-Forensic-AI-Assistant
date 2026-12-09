@@ -82,6 +82,11 @@ NAV_ITEMS = (
     ("security", "Security"),
 )
 
+SERVICE_PURPOSE = {
+    "worker": "Reads disk images and runs examinations.",
+    "qdrant": "Powers semantic (meaning-based) search.",
+    "ollama": "Runs the local AI model behind Ask AI.",
+}
 SERVICE_LABELS = {
     "worker": "Forensic worker",
     "qdrant": "Qdrant",
@@ -1262,10 +1267,9 @@ class SettingsPage(ResponsivePage):
 
         _card, grid = self._add_card(
             layout,
-            "Local services",
-            "Start, stop or restart the processes IDFA depends on. Only a "
-            "process IDFA started is ever stopped; anything else is reported "
-            "as started outside IDFA and left running.",
+            "What IDFA runs for you",
+            "Examination needs the worker; semantic search needs Qdrant; Ask AI needs "
+            "Ollama. IDFA only stops what it started itself.",
         )
 
         for row, key in enumerate(("worker", "qdrant", "ollama")):
@@ -1274,6 +1278,10 @@ class SettingsPage(ResponsivePage):
 
             name = QLabel(SERVICE_LABELS[key])
             name.setProperty("serviceName", True)
+
+            purpose = QLabel(SERVICE_PURPOSE[key])
+            purpose.setProperty("sectionHint", True)
+            purpose.setWordWrap(True)
 
             endpoint = QLabel("")
             endpoint.setProperty("pathValue", True)
@@ -1317,8 +1325,9 @@ class SettingsPage(ResponsivePage):
             heading.addWidget(name)
             heading.addStretch(1)
             service_layout.addLayout(heading, 0, 0)
-            service_layout.addWidget(endpoint, 1, 0)
-            service_layout.addWidget(state, 2, 0)
+            service_layout.addWidget(purpose, 1, 0)
+            service_layout.addWidget(endpoint, 2, 0)
+            service_layout.addWidget(state, 3, 0)
             service_layout.setColumnStretch(0, 1)
 
             button_layout = QHBoxLayout()
@@ -1327,7 +1336,7 @@ class SettingsPage(ResponsivePage):
             button_layout.addWidget(start_btn)
             button_layout.addWidget(stop_btn)
             button_layout.addWidget(restart_btn)
-            service_layout.addLayout(button_layout, 0, 1, 3, 1)
+            service_layout.addLayout(button_layout, 0, 1, 4, 1)
             grid.addWidget(service, row, 0, 1, 2)
 
             self._service_rows[key] = {
@@ -1505,7 +1514,7 @@ class SettingsPage(ResponsivePage):
 
         _card, grid = self._add_card(
             layout,
-            "Data & Storage",
+            "Where your case data lives",
             "One folder holds cases, evidence copies, the database and the vector "
             "index. Everything below is derived from it.",
         )
@@ -1595,8 +1604,8 @@ class SettingsPage(ResponsivePage):
 
         _card, grid = self._add_card(
             layout,
-            "Security",
-            "Session settings for this installation. Bcrypt rounds is saved but is not currently applied to password hashing.",
+            "Sign-in session",
+            "How long an investigator stays signed in before IDFA asks for the password again.",
         )
 
         self.session_timeout = QSpinBox()
@@ -1604,12 +1613,6 @@ class SettingsPage(ResponsivePage):
         self.session_timeout.setSuffix(" minutes")
         self.session_timeout.setValue(480)
         self._add_field(grid, 0, 0, "Session timeout", self.session_timeout)
-
-        self.bcrypt_rounds = QSpinBox()
-        self.bcrypt_rounds.setRange(4, 31)
-        self.bcrypt_rounds.setValue(12)
-        self.bcrypt_rounds.setToolTip("This value is saved but is not currently used for password hashing.")
-        self._add_field(grid, 0, 1, "Bcrypt rounds", self.bcrypt_rounds)
 
         layout.addStretch(1)
 
@@ -1990,7 +1993,6 @@ class SettingsPage(ResponsivePage):
 
         # Security
         self.session_timeout.setValue(config.auth.access_token_expire_minutes)
-        self.bcrypt_rounds.setValue(config.auth.bcrypt_rounds)
 
     def _on_save(self):
         """Save all settings to config.yaml."""
@@ -2088,7 +2090,6 @@ class SettingsPage(ResponsivePage):
 
         # Security
         config.auth.access_token_expire_minutes = self.session_timeout.value()
-        config.auth.bcrypt_rounds = self.bcrypt_rounds.value()
 
         save_config(config)
         self._load_current_settings()

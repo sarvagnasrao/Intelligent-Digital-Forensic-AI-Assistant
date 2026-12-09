@@ -1,6 +1,7 @@
 """Tools Page - system diagnostics and management."""
 from __future__ import annotations
 
+import logging
 import shutil
 import sys
 from collections import deque
@@ -8,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtWidgets import (
+    QApplication,
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTableView, QHeaderView,
     QPushButton, QProgressBar, QMessageBox, QTabWidget,
     QTextEdit, QGroupBox, QLineEdit, QComboBox, QDialog,
@@ -732,13 +734,44 @@ class DatabaseManagementDialog(QDialog):
             if reply == QMessageBox.StandardButton.Yes:
                 try:
                     safety = restore_database(path)
-                    QMessageBox.information(
-                        self, "Success",
-                        "Database restored. Please restart the application.\n\n"
-                        f"The database as it was before is kept at:\n{safety}",
-                    )
                 except Exception as e:
                     QMessageBox.critical(self, "Error", f"Restore failed: {e}")
+                    return
+                recorded = self._record_restore(path, safety)
+                QMessageBox.information(
+                    self, "Success",
+                    "Database restored. IDFA will now close; start it again to "
+                    "continue.\n\n"
+                    f"The database as it was before is kept at:\n{safety}"
+                    + ("" if recorded else
+                       "\n\nThe restore could not be written to the audit trail."),
+                )
+                # Open pages still hold rows from the replaced database.
+                self.accept()
+                QApplication.closeAllWindows()
+
+    def _record_restore(self, source: str, safety: Path) -> bool:
+        """Write the restore into the restored database's audit trail."""
+        from app.audit.service import AuditService
+        from app.auth.models import User
+        from app.db.session import session_scope
+
+        window = self.parent().window() if self.parent() else None
+        nav = getattr(window, "nav_controller", None)
+        username = getattr(nav.get_current_user(), "username", None) if nav else None
+        try:
+            with session_scope() as session:
+                # Ids can differ between copies, so match the account by name.
+                user = session.query(User).filter_by(username=username).first()
+                AuditService(session).log_event(
+                    event_type="database", action="restore", result="success", user=user,
+                    details={"source": str(source), "previous_copy": str(safety),
+                             "restored_by": username},
+                )
+        except Exception:
+            logging.getLogger(__name__).exception("Could not record the restore")
+            return False
+        return True
 
     def _vacuum_db(self):
         try:

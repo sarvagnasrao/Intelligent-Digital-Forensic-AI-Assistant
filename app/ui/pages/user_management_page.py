@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 from sqlalchemy import select
 
 from app.auth.models import User, UserRole
-from app.auth.service import AuthService
+from app.auth.service import MIN_PASSWORD_LENGTH, AuthService
 from app.db.session import get_session_factory, session_scope
 from app.ui.base import ResponsivePage
 from app.ui.theme.tokens import Color, Spacing, Typography
@@ -55,7 +55,6 @@ ROLE_CHOICES: tuple[UserRole, ...] = (
     UserRole.READ_ONLY,
 )
 
-MIN_PASSWORD_LENGTH = 4
 
 
 # --------------------------------------------------------------------------

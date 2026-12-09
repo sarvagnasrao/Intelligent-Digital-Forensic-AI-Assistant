@@ -15,7 +15,7 @@ from app.logging_config import setup_logging
 # Load all models to register relationships
 load_all_models()
 from app.auth.models import User, UserRole
-from app.auth.service import AuthService
+from app.auth.service import MIN_PASSWORD_LENGTH, AuthService
 from app.cases.service import CaseService
 from app.i18n import LanguageManager
 from app.ui.dialogs.data_folder_dialog import resolve_startup
@@ -44,14 +44,16 @@ def create_default_user() -> bool:
     )
     while True:
         password, accepted = QInputDialog.getText(
-            None, "Create administrator", "Administrator password (12+ characters):",
+            None, "Create administrator",
+            f"Administrator password ({MIN_PASSWORD_LENGTH}+ characters):",
             QLineEdit.EchoMode.Password,
         )
         if not accepted:
             return False
-        if len(password) < 12:
+        if len(password) < MIN_PASSWORD_LENGTH:
             QMessageBox.warning(
-                None, "Password too short", "Use a password of at least 12 characters.",
+                None, "Password too short",
+                f"Use a password of at least {MIN_PASSWORD_LENGTH} characters.",
             )
             continue
         confirmation, accepted = QInputDialog.getText(

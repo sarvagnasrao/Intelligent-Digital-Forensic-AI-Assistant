@@ -22,6 +22,9 @@ from app.config import get_config
 _PBKDF2_ITERATIONS = 600_000
 
 
+MIN_PASSWORD_LENGTH = 12
+
+
 def hash_password(password: str) -> str:
     """Hash a password with a unique salt and a computationally expensive KDF."""
     salt = secrets.token_bytes(16)

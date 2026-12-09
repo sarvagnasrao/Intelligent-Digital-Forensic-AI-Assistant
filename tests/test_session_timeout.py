@@ -1,7 +1,7 @@
 """The Session timeout setting must actually end the session."""
 from types import SimpleNamespace
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QTimer, Signal
 
 from app.ui import main_window
 
@@ -12,6 +12,7 @@ class _Nav(QObject):
     logged_out = Signal()
     start_session_timer = main_window.NavigationController.start_session_timer
     _expire_session = main_window.NavigationController._expire_session
+    eventFilter = main_window.NavigationController.eventFilter
 
     def __init__(self):
         super().__init__()
@@ -59,3 +60,22 @@ def test_expiry_waits_while_a_dialog_is_open(qt_app, monkeypatch):
 
     assert nav.ended == 0
     assert nav._session_timer.isActive()
+
+
+def test_typing_or_clicking_restarts_the_countdown(qt_app, monkeypatch):
+    monkeypatch.setattr(main_window, "get_config", _config(30))
+    nav = _Nav()
+    nav._session_timer.start(5_000)  # nearly out of time
+
+    nav.eventFilter(nav, QEvent(QEvent.Type.KeyPress))
+
+    assert nav._session_timer.interval() == 30 * 60_000
+
+
+def test_input_after_sign_out_does_not_start_a_countdown(qt_app, monkeypatch):
+    monkeypatch.setattr(main_window, "get_config", _config(30))
+    nav = _Nav()
+
+    nav.eventFilter(nav, QEvent(QEvent.Type.MouseButtonPress))
+
+    assert not nav._session_timer.isActive()

@@ -5,7 +5,7 @@ import logging
 import threading
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -813,6 +813,7 @@ class NavigationController(QObject):
         self._session_timer = QTimer(self)
         self._session_timer.setSingleShot(True)
         self._session_timer.timeout.connect(self._expire_session)
+        QApplication.instance().installEventFilter(self)
         self._stack = QStackedWidget()
         self.main_window.setCentralWidget(self._stack)
 
@@ -841,6 +842,13 @@ class NavigationController(QObject):
 
     def start_session_timer(self) -> None:
         self._session_timer.start(get_config().auth.access_token_expire_minutes * 60_000)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt naming
+        # The timeout measures inactivity: any key, click or scroll restarts it.
+        activity = (QEvent.Type.KeyPress, QEvent.Type.MouseButtonPress, QEvent.Type.Wheel)
+        if event.type() in activity and self._session_timer.isActive():
+            self.start_session_timer()
+        return False
 
     def _expire_session(self) -> None:
         # Signing out underneath an open dialog would strand it over the login.

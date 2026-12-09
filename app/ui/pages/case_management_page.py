@@ -137,9 +137,13 @@ class EditCaseDialog(QDialog):
         layout.setSpacing(Spacing.MD)
         layout.setContentsMargins(Spacing.LG, Spacing.LG, Spacing.LG, Spacing.LG)
 
-        self.case_id_edit = QLineEdit(case.case_id)
-        self.case_id_edit.setReadOnly(True)
-        layout.addRow("Case ID:", self.case_id_edit)
+        # A read-only box looks editable, so the fixed ID is plain text.
+        self.case_id_label = QLabel(case.case_id)
+        self.case_id_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.case_id_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        layout.addRow("Case ID:", self.case_id_label)
 
         self.title_edit = QLineEdit(case.title)
         layout.addRow("Title:", self.title_edit)

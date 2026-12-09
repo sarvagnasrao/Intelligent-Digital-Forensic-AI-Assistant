@@ -101,7 +101,12 @@ def test_service_rows_preserve_ownership_and_compact_geometry(page, qt_app):
         assert row["start"].parentWidget().height() < 140
 
 
-def test_connection_add_remove_updates_always_visible_model_groups(page):
+def test_connection_add_remove_updates_always_visible_model_groups(page, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes
+    )
     widget, _ = page
     widget._add_connection()
     assert widget.model_tree.topLevelItemCount() == 3

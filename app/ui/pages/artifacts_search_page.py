@@ -1027,7 +1027,7 @@ class ArtifactsSearchPage(ResponsivePage):
         self.content_filter.setToolTip(
             "Filter by stored extracted text, independently of artifact type or indexing status. "
             "Empty, whitespace-only and known legacy placeholder text count as no text. "
-            "Applied when you Search; clear the query to filter the case inventory. "
+            "Applies as soon as you choose it. "
             "Search results are filtered after backend result limits, so other matching "
             "artifacts may not be shown. Semantic search only retrieves indexed text."
         )
@@ -1161,6 +1161,10 @@ class ArtifactsSearchPage(ResponsivePage):
         index_actions.addWidget(self.rebuild_index_btn)
         index_actions.addStretch()
         layout.addWidget(self.index_options)
+        # `activated`/`clicked` fire for the user's choice only, not for resets in code.
+        for box in (self.type_filter, self.content_filter, self.evidence_filter):
+            box.activated.connect(lambda _index: self._apply_filters())
+        self.regex_check.clicked.connect(lambda _checked: self._apply_filters())
         self.date_preset.currentIndexChanged.connect(self._on_date_changed)
         self.date_field.currentIndexChanged.connect(self._on_date_changed)
         self.date_from.dateTimeChanged.connect(self._on_date_changed)
@@ -1305,9 +1309,9 @@ class ArtifactsSearchPage(ResponsivePage):
     def _on_date_changed(self, *_args):
         self._show_date_controls()
         self.time_filter_changed.emit(self.time_filter())
-        self._apply_time_filter()
+        self._apply_filters()
 
-    def _apply_time_filter(self) -> None:
+    def _apply_filters(self) -> None:
         if not self.search_service or not self.case_context:
             return
         searching = bool(self._last_search_query)
@@ -1352,7 +1356,7 @@ class ArtifactsSearchPage(ResponsivePage):
         if time_filter == self.time_filter():
             return
         self._show_time_filter(time_filter)
-        self._apply_time_filter()
+        self._apply_filters()
 
     def clear_time_filter(self) -> None:
         """Forget the range without loading anything; the case is changing."""

@@ -1048,6 +1048,14 @@ class SettingsPage(ResponsivePage):
         index = self._connection_index
         if index < 0 or self._connections[index].id == "local":
             return
+        answer = QMessageBox.question(
+            self, "Remove provider",
+            f"Remove {self._connections[index].name} and its models?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
         self._connection_index = -1
         self._connections.pop(index)
         self.connection_combo.takeItem(index)

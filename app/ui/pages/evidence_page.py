@@ -1394,7 +1394,10 @@ class EvidencePage(ResponsivePage):
         self.table_view.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
         )
-        self.table_view.horizontalHeader().setStretchLastSection(True)
+        # The name is the column that varies most; it takes the spare width.
+        self.table_view.horizontalHeader().setSectionResizeMode(
+            EvidenceTableModel.HEADERS.index("Name"), QHeaderView.ResizeMode.Stretch
+        )
         self.table_view.doubleClicked.connect(lambda _index: self._on_open_file())
         self.table_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table_view.customContextMenuRequested.connect(self._show_context_menu)

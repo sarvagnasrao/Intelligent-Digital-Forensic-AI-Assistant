@@ -44,13 +44,12 @@ def test_model_selector_is_compact_below_prompt_and_before_send(qt_app):
     widget.show()
     qt_app.processEvents()
 
-    assert widget.model_combo.width() == 180
+    assert widget.model_combo.width() == 250
     prompt = widget.input_edit.mapTo(widget, widget.input_edit.rect().center())
     model = widget.model_combo.mapTo(widget, widget.model_combo.rect().center())
     send = widget.send_btn.mapTo(widget, widget.send_btn.rect().center())
-    assert prompt.y() < model.y()
-    assert model.x() < send.x()
-    assert abs(send.y() - model.y()) <= 2
+    assert prompt.y() < model.y()  # options sit below the question
+    assert abs(send.y() - prompt.y()) <= 2  # Send shares the question row
     widget.close()
 
 

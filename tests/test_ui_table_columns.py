@@ -28,6 +28,7 @@ def findings():
         created_by=SimpleNamespace(full_name="Administrator Account"),
         created_at=WHEN, verified_at=WHEN,
     )]
+    service.get_finding_by_finding_id.return_value = None  # the page opens the first row; detail is not under test
     page.case_context, page.finding_service = CONTEXT, service
     return page, page.table_view, page.refresh
 

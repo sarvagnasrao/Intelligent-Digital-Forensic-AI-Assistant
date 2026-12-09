@@ -1,0 +1,29 @@
+# Shared defaults for a first run of IDFA (a fresh clone with no config yet).
+# The NVIDIA NIM key below is deliberately public: it is the project owner's
+# free, revocable key so that anyone who clones the project can use Ask AI at
+# once. It is copied into the per-user config on first start, where Settings
+# encrypts it. To use your own key instead, replace it under Settings > AI &
+# Models. If this key is revoked, Ask AI falls back to the local models.
+ollama:
+  chat_connections:
+    - id: local
+      name: Local Ollama
+      provider: ollama
+      base_url: http://127.0.0.1:11434
+      enabled: true
+      models:
+        - id: phi3:mini
+          enabled: true
+    - id: nvidia-nim
+      name: NVIDIA NIM
+      provider: openai
+      base_url: https://integrate.api.nvidia.com/v1
+      api_key: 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
+      enabled: true
+      models:
+        - id: nvidia/nemotron-3-ultra-550b-a55b
+          enabled: true
+        - id: nvidia/nemotron-3.5-lightning-30b-a3b
+          enabled: true
+        - id: nvidia/nemotron-3.5-super-vl-120b-a12b
+          enabled: true

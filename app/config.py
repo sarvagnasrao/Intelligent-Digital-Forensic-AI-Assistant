@@ -525,6 +525,23 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
+SHARED_DEFAULTS_PATH = PROJECT_ROOT / "config.shared.yaml"
+
+
+def shared_first_run_defaults() -> dict[str, Any]:
+    """Project-wide defaults (the shared NVIDIA NIM connection) for a first run.
+
+    Used only when this user has no config file yet; an existing config is never
+    changed. The first Settings save encrypts the key for the Windows account.
+    """
+    try:
+        with open(SHARED_DEFAULTS_PATH, encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+    except (OSError, yaml.YAMLError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def load_config(config_path: str | Path | None = None) -> Config:
     """Load configuration from YAML with environment variable overrides."""
     global _config, _config_path
@@ -538,6 +555,8 @@ def load_config(config_path: str | Path | None = None) -> Config:
     if target.exists():
         with open(target, encoding="utf-8") as handle:
             config_data = yaml.safe_load(handle) or {}
+    elif config_path is None and "IDFA_CONFIG_DIR" not in os.environ:
+        config_data = shared_first_run_defaults()
 
     env_overrides = Settings().model_dump(exclude_none=True)
     config_data = _deep_merge(config_data, env_overrides)

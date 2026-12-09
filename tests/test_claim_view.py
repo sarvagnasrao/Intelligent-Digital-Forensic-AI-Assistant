@@ -320,7 +320,7 @@ def test_controls_stay_reachable_and_sources_move_below_1100(qt_app, case):
                     page.graph_expansion_check, page.clear_context_btn, page.status_strip,
                     page.status_strip.refresh_btn, page.copy_btn, page.more_btn):
         assert control.isVisible()
-    assert page.graph_expansion_check.text() == "Follow linked entities"
+    assert page.graph_expansion_check.text() == "Follow links"
     page.close()
 
 

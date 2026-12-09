@@ -1543,11 +1543,11 @@ class AIAnalysisPage(ResponsivePage):
         self.save_finding_btn.clicked.connect(self._save_checked_claims)
         answer_row.addWidget(self.save_finding_btn)
         self.copy_btn = QPushButton("Copy answer")
-        self.copy_btn.setProperty("secondary", True)
+        self.copy_btn.setProperty("ghost", True)
         self.copy_btn.clicked.connect(self._copy_answer)
         answer_row.addWidget(self.copy_btn)
         self.more_btn = QPushButton("More")
-        self.more_btn.setProperty("secondary", True)
+        self.more_btn.setProperty("ghost", True)
         more_menu = QMenu(self.more_btn)
         more_menu.addAction("Save whole answer as draft finding", self._on_save_finding)
         self.more_btn.setMenu(more_menu)
@@ -1564,19 +1564,22 @@ class AIAnalysisPage(ResponsivePage):
         # Everything that shapes a question sits inside the composer, one row.
         self.model_combo = ChatModelCombo()
         self.model_combo.setAccessibleName("Chat model")
-        self.model_combo.setFixedWidth(180)
+        self.model_combo.setMinimumWidth(210)
+        self.model_combo.setMaximumWidth(380)
+        self.model_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.model_combo.setToolTip(
             "Select a configured model for this session. Configure providers in Settings. "
             "The status strip shows the Settings default; local chat requires Ollama running."
         )
         self.model_combo.addItem("Models not yet checked", None)
         self.model_combo.currentIndexChanged.connect(self._remember_model_selection)
-        self.graph_expansion_check = QCheckBox("Follow linked entities")
+        self.graph_expansion_check = QCheckBox("Follow links")
         self.graph_expansion_check.setToolTip(
             "Include up to 10 active artifacts linked by confirmed entity relationships."
         )
         self.cloud_consent_check = QCheckBox(
-            "Allow this case's evidence text\nto be sent to configured cloud AI"
+            "Allow cloud AI to read this case's evidence"
         )
         self.cloud_consent_check.setToolTip(
             "Per-case consent for sending extracted evidence text to configured cloud chat, "
@@ -1593,8 +1596,8 @@ class AIAnalysisPage(ResponsivePage):
             "QFrame#ChatComposer QLineEdit { background: transparent; border: none; }"
         )
         composer_layout = QVBoxLayout(composer)
-        composer_layout.setContentsMargins(12, 8, 12, 8)
-        composer_layout.setSpacing(4)
+        composer_layout.setContentsMargins(14, 8, 10, 8)
+        composer_layout.setSpacing(6)
         self.input_edit = HistoryLineEdit()
         self.input_edit.setPlaceholderText(
             "Chat naturally, or ask me to look into this case..."
@@ -1607,7 +1610,8 @@ class AIAnalysisPage(ResponsivePage):
         self.input_edit.setMinimumHeight(40)
         composer_layout.addWidget(self.input_edit)
         input_row = QHBoxLayout()
-        input_row.addWidget(self.model_combo)
+        input_row.setSpacing(Spacing.SM)
+        input_row.addWidget(self.model_combo, 1)
         self.mode_combo = QComboBox()
         self.mode_combo.setAccessibleName("Question mode")
         self.mode_combo.addItem("Auto", "auto")
@@ -1617,9 +1621,11 @@ class AIAnalysisPage(ResponsivePage):
             "Auto uses keywords to choose a mode. Select Search evidence for any "
             "case question, including follow-ups; General chat does not retrieve evidence."
         )
+        self.mode_combo.setFixedWidth(150)
         input_row.addWidget(self.mode_combo)
+        input_row.addSpacing(Spacing.SM)
         input_row.addWidget(self.graph_expansion_check)
-        input_row.addStretch(1)
+        input_row.addStretch(0)
 
         self.send_btn = QPushButton("Send")
         self.send_btn.setToolTip("Send your message to the selected AI model.")
@@ -1631,13 +1637,16 @@ class AIAnalysisPage(ResponsivePage):
         self.model_source_hint = QLabel()
         self.model_source_hint.setWordWrap(True)
         self.model_source_hint.setTextFormat(Qt.TextFormat.PlainText)
-        self.model_source_hint.setStyleSheet(f"color: {Color.TEXT_SECONDARY.name()};")
+        self.model_source_hint.setStyleSheet(
+            f"color: {Color.TEXT_SECONDARY.name()}; font-size: 11px;")
         footer.addWidget(self.model_source_hint, 1)
         composer_layout.addLayout(footer)
         chat_layout.addWidget(composer)
 
         self.clear_context_btn = QPushButton("Clear chat")
         self.clear_context_btn.setFlat(True)
+        self.clear_context_btn.setProperty("ghost", True)
+        self.clear_context_btn.setProperty("compact", True)
         self.clear_context_btn.setToolTip(
             "Clear this case's saved chat transcript and casual-chat memory. "
             "This does not delete case data or evidence."
@@ -1892,12 +1901,12 @@ class AIAnalysisPage(ResponsivePage):
             )
             provider = connection.provider if connection else (selection[0] if selection else None)
             if provider == "ollama":
-                source = f"Local Ollama · {selection[1]}"
+                source = f"On this computer · {selection[1]}"
             elif provider == "openai":
-                source = f"Cloud AI · {selection[1]} · chat and evidence may leave this machine"
+                source = f"Cloud · {selection[1]} · evidence leaves this computer"
             else:
                 source = "No chat model selected"
-            self.model_source_hint.setText(f"{source} | AI answers are unverified; check sources.")
+            self.model_source_hint.setText(f"{source}  ·  AI output is unverified")
         if isinstance(self.model_combo, QComboBox):
             getter = getattr(self.nav, "get_current_user", None)
             user = getter() if callable(getter) else None

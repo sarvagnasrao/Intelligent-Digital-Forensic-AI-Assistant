@@ -378,7 +378,7 @@ class CaseManagementPage(ResponsivePage):
             "total": StatCard("Total Cases", "0", "📁", Color.INFO),
             "active": StatCard("Active", "0", "🟢", Color.SUCCESS),
             "on_hold": StatCard("On Hold", "0", "🟡", Color.WARNING),
-            "closed": StatCard("Closed", "0", "🔴", Color.ERROR),
+            "closed": StatCard("Closed", "0", "🔴", Color.TEXT_SECONDARY),
             "needs_attention": StatCard("Needs Attention", "0", "⚠️", Color.ERROR),
         }
         for key, card in self.stat_cards.items():
@@ -400,7 +400,7 @@ class CaseManagementPage(ResponsivePage):
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self._on_search_changed)
         self.search_edit.setMinimumWidth(150)
-        self.search_edit.setMaximumWidth(300)
+        self.search_edit.setMaximumWidth(16777215)
         self.search_edit.setFixedHeight(36)
         search_label = QLabel("Search:")
 
@@ -520,6 +520,10 @@ class CaseManagementPage(ResponsivePage):
                 self._filter_row.addWidget(widget, 1, index - 4)
             else:
                 self._filter_row.addWidget(widget, 0, index)
+        # Let the search box take the spare width; labels and controls hug their content.
+        for column in range(len(self._filter_widgets)):
+            self._filter_row.setColumnStretch(column, 0)
+        self._filter_row.setColumnStretch(1, 1)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

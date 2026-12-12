@@ -402,18 +402,20 @@ class StatCard(ThemedWidget, QFrame):
 
     def restyle(self, theme: str | None = None) -> None:
         """Rebuild the card's own colours and its hover state."""
-        self.value_label.setStyleSheet(f"color: {Color.TEXT_PRIMARY.name()};")
+        empty = self.value_label.text() == "0"
+        self.value_label.setStyleSheet(
+            f"color: {(Color.TEXT_MUTED if empty else Color.TEXT_PRIMARY).name()};")
         self.title_label.setStyleSheet(f"color: {Color.TEXT_SECONDARY.name()};")
+        # A count of zero has nothing to flag, so its accent bar stays neutral.
         self.accent.setStyleSheet(
-            "background: qlineargradient(x1:0, y1:0, x2:1, y2:0,"
-            f" stop:0 {self._accent_color.name()},"
-            f" stop:1 {Color.TEXT_LINK.name()});"
+            f"background: {(Color.BORDER_DEFAULT if empty else self._accent_color).name()};"
             " border-radius: 1.5px;"
         )
 
     def set_value(self, value: str):
         self.value_label.setText(value)
         self.setAccessibleName(f"{self.title_label.text()}: {value}")
+        self.restyle()
 
     def keyPressEvent(self, event):  # noqa: N802 - Qt override
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):

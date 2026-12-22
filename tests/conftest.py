@@ -54,6 +54,29 @@ def qt_app():
     return QApplication.instance() or QApplication([])
 
 
+@pytest.fixture(autouse=True)
+def _release_qt_widgets():
+    """Delete the top-level widgets a test left behind.
+
+    A closed window is not a deleted one: every case shell a test builds stays
+    alive (about 1,500 widgets each), and the app-wide theme and style work
+    in later tests then walks all of them.
+    """
+    yield
+    try:
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from PySide6.QtWidgets import QApplication
+    except ImportError:
+        return
+    app = QApplication.instance()
+    if app is None:
+        return
+    for widget in app.topLevelWidgets():
+        widget.close()
+        widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 class CaseFactory:
     """A case with one admin investigator in a temporary database."""
 

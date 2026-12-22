@@ -1,5 +1,7 @@
 # Current exhibition samples
 
+**Start with `kestrel_case/`**: the full two-device split-image investigation (`.001/.002/.003`), loaded by `scripts/prepare_kestrel_demo.py`. The Aurora samples below are smaller single-image teaching sets.
+
 Both samples are **entirely synthetic fiction**, built by deterministic scripts
 and safe to rebuild offline:
 

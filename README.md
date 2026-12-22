@@ -19,6 +19,21 @@ git lfs pull
 
 For an air-gapped machine, see [INSTALL_LOCAL.md](INSTALL_LOCAL.md).
 
+## Full demo case: Kestrel Freight (synthetic, split images)
+
+`tests/demo_case/kestrel_case/` is a complete, realistic investigation you can run straight after a
+clone: a fictional insider leak told across **two split raw disk images** (`.001/.002/.003`, 104 MB
+in total, stored as ordinary git files, no LFS). It has folders, long names, Office / PDF / e-mail
+files, SQLite databases, logs and deleted files. After setup, one command loads the whole case
+(registered, integrity-verified, examined, analysed, with a verified finding):
+
+```powershell
+.venv\Scripts\python.exe scripts\prepare_kestrel_demo.py --create --username admin
+```
+
+Then open case **KFS-2026-014** in IDFA. The walk-through, answer key and known quirks are in
+`tests/demo_case/kestrel_case/README.md`.
+
 ## Exhibition demo (synthetic)
 
 `tests/demo_case/` contains fully fictional teaching datasets and their builders.

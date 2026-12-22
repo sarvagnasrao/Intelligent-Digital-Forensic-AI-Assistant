@@ -971,6 +971,12 @@ class NavigationController(QObject):
         """
         from app.ui import qt_threads
 
+        # The inactivity filter sits on the whole application; leaving it
+        # installed keeps a closed controller seeing every event.
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+
         for shell in (self.global_shell, self.case_shell):
             # The runner belongs to the case shell, which is where it was built.
             runner = getattr(shell, "_analysis_runner", None)

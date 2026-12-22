@@ -1,0 +1,40 @@
+{
+  "KF-LT-0231": {
+    "total_bytes": 67108864,
+    "sha256_full_image": "b93d1034cc64c90c9ed29328e399439562c787e4636035f8bb65cb786a0a7452",
+    "md5_full_image": "a326e2dca70951ea8169afa9ef176fde",
+    "segments": {
+      "KF-LT-0231.001": {
+        "bytes": 25165824,
+        "sha256": "3246ad36f4a9cf0666896cc43aa72e6e4b88cdf15cc36c76407732fb700a4640"
+      },
+      "KF-LT-0231.002": {
+        "bytes": 25165824,
+        "sha256": "95aeaae03b56c171cf88753c821630a3c24f1fcf406cec3e17d56781aa3f8369"
+      },
+      "KF-LT-0231.003": {
+        "bytes": 16777216,
+        "sha256": "080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e"
+      }
+    }
+  },
+  "RV-PHONE": {
+    "total_bytes": 41943040,
+    "sha256_full_image": "910ad8342475d758f11a99d525c2b99a22b12072300812c0e804d51b05752d28",
+    "md5_full_image": "281234b996577064bbc72ea95f2158db",
+    "segments": {
+      "RV-PHONE.001": {
+        "bytes": 16777216,
+        "sha256": "448d03bf12f92dec968c4b20377aa4752d119ca7a6acfa6b6c653e37825f94b1"
+      },
+      "RV-PHONE.002": {
+        "bytes": 16777216,
+        "sha256": "080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e"
+      },
+      "RV-PHONE.003": {
+        "bytes": 8388608,
+        "sha256": "2daeb1f36095b44b318410b3f4e8b5d989dcc7bb023d1426c492dab0a3053e74"
+      }
+    }
+  }
+}

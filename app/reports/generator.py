@@ -446,7 +446,11 @@ class ReportGenerator:
             builder = builders.get(key)
             if builder is None:
                 continue
-            story.extend(builder())
+            section = builder()
+            # Space before a page break can spill over and leave an empty page.
+            while section and isinstance(section[-1], Spacer):
+                section.pop()
+            story.extend(section)
             if index < len(selected_sections) - 1:
                 story.append(PageBreak())
 
@@ -823,10 +827,10 @@ class ReportGenerator:
         ))
 
         for index, ev in enumerate(evidence_list, 1):
-            story.append(Paragraph(
+            heading = Paragraph(
                 _rich(f"Evidence {index}: {ev.evidence_id} - {ev.name}"),
                 self.styles["SubSectionHeading"],
-            ))
+            )
             ev_data = [
                 ["Property", "Value"],
                 ["Evidence ID", ev.evidence_id],
@@ -840,8 +844,14 @@ class ReportGenerator:
                 ["Registered by", ev.registered_by.full_name if ev.registered_by else "-"],
             ]
             if ev.hashes:
+                references = {
+                    (row.algorithm, row.hash_value.lower()) for row in ev.hashes if row.is_reference
+                }
                 for hash_row in ev.hashes:
-                    status = ""
+                    if (not hash_row.is_reference
+                            and (hash_row.algorithm, hash_row.hash_value.lower()) in references):
+                        continue  # the matching reference row already says so
+                    status = "" if hash_row.is_reference else " - value computed by IDFA"
                     if hash_row.is_reference:
                         if hash_row.match_result is True:
                             status = " - verified, recalculated value matches"
@@ -856,10 +866,25 @@ class ReportGenerator:
             else:
                 ev_data.append(["Hashes", "No hash recorded"])
 
-            table = self._property_table(ev_data)
-            story.append(table)
+            story.append(KeepTogether([heading, self._property_table(ev_data)]))
+            custody = sorted(
+                getattr(ev, "custody_events", None) or [],
+                key=lambda event: (str(event.performed_at), event.id or 0),
+            )
+            if custody:
+                rows = [["Custody event", "Detail"]]
+                for event in custody:
+                    actor = event.performed_by.full_name if event.performed_by else "Unknown"
+                    when = format_with_offset(event.performed_at) if event.performed_at else "-"
+                    rows.append([
+                        event.event_type.replace("_", " ").title(),
+                        f"{when} - {actor}. {event.description}",
+                    ])
+                story.append(Spacer(1, 0.2 * cm))
+                story.append(self._property_table(rows))
             story.append(Spacer(1, 0.45 * cm))
         return story
+
     def _build_examinations_section(self, jobs: list["ExaminationJob"]) -> list:
         story = self._heading("Examination Jobs")
         if not jobs:
@@ -1040,6 +1065,9 @@ class ReportGenerator:
                 f" on {format_with_offset(finding.verified_at)}"
             )
         story.append(Paragraph(_rich(" | ".join(meta)), self.styles["FindingMeta"]))
+        notes = getattr(finding, "verification_notes", None)
+        if notes:
+            story.append(Paragraph(_rich(f"Review notes: {notes}"), self.styles["FindingMeta"]))
 
         story.append(Paragraph("Description", self.styles["SubSectionHeading"]))
         story.append(Paragraph(_rich(finding.description), self.styles["BodyText2"]))
@@ -1058,7 +1086,7 @@ class ReportGenerator:
                 story.extend(self._render_ai_answer(finding.ai_answer))
 
         if finding.artifact_links:
-            story.append(Paragraph("Supporting artifacts", self.styles["SubSectionHeading"]))
+            story.append(Paragraph("Linked artifacts", self.styles["SubSectionHeading"]))
             for link in finding.artifact_links:
                 artifact = link.artifact
                 note = f" - {link.notes}" if link.notes else ""
@@ -1073,6 +1101,7 @@ class ReportGenerator:
                         f"- {artifact.artifact_id}: {artifact.name} "
                         f"(evidence: {self._artifact_evidence_label(artifact)}; "
                         f"relevance: {link.relevance}){note}"
+                        + (f" SHA-256: {artifact.content_hash}" if getattr(artifact, "content_hash", None) else "")
                     ),
                     self.styles["BodyText2"],
                 ))

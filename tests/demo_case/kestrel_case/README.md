@@ -66,7 +66,7 @@ On **14 Oct 2026**:
 8. **Board**: relationship map (Meera's phone number appears in 5 files across both devices); full
    map: Entities, Relationships, Timeline.
 9. **Findings**: edit description / conclusion, Mark under review, Mark verified ("Chain of proof").
-10. **Report > Generate Report**: a 19-page court-oriented PDF with hashes, audit log, limitations.
+10. **Report > Generate Report**: an 18-page court-oriented PDF with hashes, custody events, audit log, limitations.
 
 ## Rebuild or verify the images
 
@@ -78,7 +78,7 @@ On **14 Oct 2026**:
 
 ## Known quirks to avoid or explain on stage
 
-- **Ask AI "Auto" mode can answer as general chat** with no evidence. Use **Search evidence**.
+- **Ask AI "Auto" mode** can still treat a vague question as general chat, with no evidence. **Search evidence** never does.
 - Default (Balanced) examination does **not** read SQLite files; use **Deep**.
 - Local phi3:mini answers are slow (about 3 min) and can blend details; that is why every claim is marked unverified.
   Pre-run the question before the demo so the answer is cached in the chat.

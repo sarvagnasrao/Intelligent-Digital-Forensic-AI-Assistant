@@ -93,12 +93,14 @@ def recover_interrupted_jobs() -> int:
     was orphaned. Either way no progress is being tracked any more, and a
     ``RUNNING`` row would block retries forever.
     """
+    from app.analysis.service import AnalysisService
     from app.examination.service import ExaminationService
 
     session_factory = get_session_factory()
     with session_factory() as session:
         try:
             count = ExaminationService(session).mark_interrupted_jobs()
+            AnalysisService(session).mark_interrupted_jobs()
             session.commit()
         except Exception:
             session.rollback()

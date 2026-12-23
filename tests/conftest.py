@@ -20,6 +20,10 @@ if str(WORKSPACE) not in sys.path:
 
 # Must happen before app.config is imported anywhere in the test session.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# The offscreen platform ships no fonts; without a font folder text has no
+# width and layout tests give different answers alone than in the full suite.
+if sys.platform == "win32" and Path(r"C:\Windows\Fonts").is_dir():
+    os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
 os.environ["IDFA_CONFIG_DIR"] = str(
     Path(tempfile.mkdtemp(prefix="idfa_pytest_settings_")) / "config"
 )

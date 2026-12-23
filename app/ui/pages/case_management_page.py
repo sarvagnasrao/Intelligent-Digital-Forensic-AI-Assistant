@@ -432,6 +432,8 @@ class CaseManagementPage(ResponsivePage):
                                 self.status_filter, priority_label, self.priority_filter,
                                 self.refresh_btn, self.export_btn]
         self._compact_layout = None
+        self._cards_wrapped = None
+        self._arrange_cards(True)
         self._arrange_toolbar(True)
         layout.addLayout(filter_row)
 
@@ -506,13 +508,19 @@ class CaseManagementPage(ResponsivePage):
         self.empty_state.hide()
         layout.addWidget(self.empty_state, 1)
 
+    def _arrange_cards(self, wrapped: bool):
+        """One row of cards while they fit; two rows leave too little for the table."""
+        if wrapped == self._cards_wrapped:
+            return
+        self._cards_wrapped = wrapped
+        for index, card in enumerate(self.stat_cards.values()):
+            self.cards_layout.addWidget(card, index // 3 if wrapped else 0,
+                                        index % 3 if wrapped else index)
+
     def _arrange_toolbar(self, compact: bool):
         if compact == self._compact_layout:
             return
         self._compact_layout = compact
-        for index, card in enumerate(self.stat_cards.values()):
-            self.cards_layout.addWidget(card, index // 3 if compact else 0,
-                                        index % 3 if compact else index)
         for widget in self._filter_widgets:
             self._filter_row.removeWidget(widget)
         for index, widget in enumerate(self._filter_widgets):
@@ -528,6 +536,7 @@ class CaseManagementPage(ResponsivePage):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._arrange_toolbar(event.size().width() < 900)
+        self._arrange_cards(event.size().width() < 800)
 
     def set_user(self, user: User | None):
         self.current_user = user

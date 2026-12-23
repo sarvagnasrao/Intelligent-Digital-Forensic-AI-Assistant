@@ -8,7 +8,9 @@ import re
 import time
 from datetime import datetime, timezone
 from html import escape
+from threading import Event, Thread
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 import httpx
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
@@ -36,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.ai.claims import ask_next
+from app.ai.priority import begin_question, end_question
 from app.auth.models import UserRole
 from app.config import cloud_api_key, connection_api_key, get_config
 from app.ui import qt_threads
@@ -1040,8 +1043,8 @@ class AskWorker(QObject):
         self.model = model or (config.ollama.cloud_model if self.provider == "openai" else config.ollama.model)
         self.api_base_url = api_base_url
         self.api_key = api_key
-        from threading import Event
         self.cancelled = Event()
+        self.request_id = uuid4().hex
         self.max_artifacts = max(1, config.search.max_context_chunks)
         self.max_content_chars = max(
             1000, config.search.max_context_chars // self.max_artifacts
@@ -1061,6 +1064,7 @@ class AskWorker(QObject):
             "warning": None,
         }
         session = None
+        begin_question()
         try:
             if self.provider == "openai" and not self.cloud_consent:
                 result["error"] = (
@@ -1133,6 +1137,7 @@ class AskWorker(QObject):
             else:
                 result["error"] = str(exc)
         finally:
+            end_question()
             if session is not None:
                 session.close()
             self.finished.emit(result)
@@ -1368,6 +1373,22 @@ class AskWorker(QObject):
             raise RuntimeError(f"Confirmed relationship expansion failed: {exc}") from exc
         return items[:self.max_artifacts + 10]
 
+    def cancel(self) -> None:
+        """Stop this question, including the model that is writing the answer.
+
+        Without the second part the next question waits behind the old answer.
+        """
+        self.cancelled.set()
+        url = f"{get_config().worker.url}/generate/{self.request_id}/cancel"
+
+        def send() -> None:
+            try:
+                httpx.post(url, timeout=5.0)
+            except httpx.HTTPError:
+                logger.debug("The worker could not be told to stop", exc_info=True)
+
+        Thread(target=send, daemon=True).start()
+
     def _generate(
         self, context_artifacts: list[dict], mode: str = "analysis"
     ) -> tuple[str, list[dict] | None]:
@@ -1399,6 +1420,7 @@ class AskWorker(QObject):
             "context_window_tokens": config.ollama.context_window_tokens,
             "timeout_seconds": config.ollama.timeout_seconds,
             "temperature": config.ollama.temperature,
+            "request_id": self.request_id,
         }
         url = f"{config.worker.url}/generate"
         try:
@@ -1431,7 +1453,9 @@ class AskWorker(QObject):
             raise RuntimeError(f"The worker returned an invalid response: {exc}") from exc
         if not data.get("success"):
             raise RuntimeError(
-                "The selected AI provider could not generate an answer. Check its connection in Settings."
+                data.get("error")
+                or "The selected AI provider could not generate an answer. "
+                   "Check its connection in Settings."
             )
         answer = (data.get("answer") or "").strip()
         if not answer:
@@ -1444,9 +1468,14 @@ class AIAnalysisPage(ResponsivePage):
         r"examin\w*|forensic|report|finding|activit(?:y|ies)|log|image|disk|partition|"
         r"deleted|browser|account|network|malware|document|docx|pdf|xlsx|pptx|"
         r"photo|metadata|timestamp|custody|"
+        r"(?:case|artifact|suspect|device|file|email|event|hash|report|finding|log|image|"
+        r"disk|account|document|photo|timestamp|upload|contact|call)s|"
+        r"laptop|phone|usb|sms|workbook|spreadsheet|uploaded|copied|"
         r"investigation|investigat\w*)\b",
         re.IGNORECASE,
     )
+    # A date, file name, reference or a name inside the sentence is a question about the case.
+    CASE_DETAIL = re.compile(r"\d{2,}|\w\.[a-z]{2,}\b|@|(?<=[a-z,] )(?!AI\b|IDFA\b)[A-Z]\w+")
     ai_state_changed = Signal(object)  # AIChipState for the selected model
 
     artifact_requested = Signal(int)
@@ -2305,7 +2334,7 @@ class AIAnalysisPage(ResponsivePage):
         if self._active_request is None:
             self._on_send()
             return
-        self._ask_worker.cancelled.set()
+        self._ask_worker.cancel()
         self._active_request = None
         self._remove_pending()
         self._set_busy(False)
@@ -2410,6 +2439,7 @@ class AIAnalysisPage(ResponsivePage):
         is_conversation = selected_mode == "conversation" or (
             selected_mode == "auto" and not (
                 self.CASE_TOPIC_TERMS.search(question) or ARTIFACT_REFERENCE.search(question)
+                or self.CASE_DETAIL.search(question)
             )
         )
         mode = "conversation" if is_conversation else "analysis"

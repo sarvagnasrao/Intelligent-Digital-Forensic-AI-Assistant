@@ -161,6 +161,37 @@ def test_reject_edit_and_mark_under_review(finding_page, monkeypatch):
     assert finding.status == FindingStatus.UNDER_REVIEW
 
 
+def test_edit_without_changes_keeps_a_verified_finding_verified(finding_page, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+
+    from app.audit.models import AuditEvent
+    from app.findings.models import FindingStatus
+    from app.ui.pages.findings_page import NewFindingDialog
+
+    page, session, case, user, artifact, _ = finding_page
+    finding = page.finding_service.create_finding(case.id, "Original", "Description", user)
+    page.finding_service.link_artifact(finding.id, artifact.id, actor=user)
+    page.finding_service.verify_finding(finding.id, user, "Checked")
+    session.commit()
+    page.refresh()
+    page.table_view.selectRow(0)
+    monkeypatch.setattr(NewFindingDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(NewFindingDialog, "get_data", lambda self: {
+        "title": "Original", "description": "Description", "conclusion": "",
+    })
+    page.detail_pane.edit_btn.click()
+    assert finding.status == FindingStatus.VERIFIED
+    assert finding.verified_by_id == user.id
+    assert finding.verification_notes == "Checked"
+    assert session.scalar(select(AuditEvent).where(AuditEvent.action == "edit")) is None
+    # A real change still sends it back to draft.
+    monkeypatch.setattr(NewFindingDialog, "get_data", lambda self: {
+        "title": "Original", "description": "Changed", "conclusion": "",
+    })
+    page.detail_pane.edit_btn.click()
+    assert finding.status == FindingStatus.DRAFT
+
+
 def test_source_labels_show_evidence_and_historical_state(finding_page):
     from datetime import datetime, timezone
 

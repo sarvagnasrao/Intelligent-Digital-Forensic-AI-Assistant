@@ -687,11 +687,16 @@ class CaseShell(QWidget):
 
         # Wire up search service for artifacts page
         if self.artifacts_page and hasattr(self.artifacts_page, "set_search_service"):
-            from app.db.session import session_scope
-            with session_scope() as session:
-                from app.artifacts.service import SearchService
-                search_service = SearchService(session)
-                self.artifacts_page.set_search_service(search_service)
+            from app.artifacts.service import SearchService
+            from app.db.session import get_session_factory
+
+            # The page keeps its session while the case is open, so the last
+            # one must give its connection back or the pool runs dry.
+            old_session = getattr(self, "_search_session", None)
+            self._search_session = get_session_factory()()
+            self.artifacts_page.set_search_service(SearchService(self._search_session))
+            if old_session is not None:
+                old_session.close()
         self._load_times()
 
         # Start the analysis queue for this case. It runs one job at a time in

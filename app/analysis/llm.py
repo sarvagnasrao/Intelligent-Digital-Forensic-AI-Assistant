@@ -17,10 +17,12 @@ this task); otherwise the local Ollama model is used.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass
+from uuid import uuid4
 
 from app.analysis.extractors import (
     MAX_ENTITY_VALUE,
@@ -118,6 +120,29 @@ class AnalysisLLM:
     # ------------------------------------------------------------------
     # Request
     # ------------------------------------------------------------------
+    async def _post(self, client, payload: dict):
+        """Send one request, giving way to a question from the investigator."""
+        from app.ai.priority import question_active
+
+        url = f"{self.config.worker.url}/generate"
+        if payload["provider"] != "ollama":
+            return await client.post(url, json=payload)
+        while True:
+            while question_active():
+                await asyncio.sleep(0.5)
+            request_id = uuid4().hex
+            request = asyncio.ensure_future(
+                client.post(url, json={**payload, "request_id": request_id})
+            )
+            while not request.done() and not question_active():
+                await asyncio.wait({request}, timeout=0.5)
+            if request.done():
+                return await request
+            # Stop the model as well as the request, then try again afterwards.
+            await client.post(f"{url}/{request_id}/cancel", timeout=5.0)
+            await asyncio.wait({request}, timeout=5.0)
+            request.cancel()
+
     async def _ask(self, prompt: str) -> LLMResult:
         import httpx
 
@@ -147,9 +172,7 @@ class AnalysisLLM:
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.post(
-                    f"{self.config.worker.url}/generate", json=payload
-                )
+                response = await self._post(client, payload)
         except httpx.HTTPError as exc:
             return LLMResult([], f"Model request failed: {exc}", provider)
 

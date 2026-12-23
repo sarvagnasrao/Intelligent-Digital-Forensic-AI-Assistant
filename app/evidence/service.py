@@ -525,7 +525,11 @@ class EvidenceService:
 
         # Update evidence status
         all_match = all(results.values())
-        evidence.status = EvidenceStatus.INTEGRITY_VERIFIED if all_match else EvidenceStatus.INTEGRITY_FAILED
+        if not all_match:
+            evidence.status = EvidenceStatus.INTEGRITY_FAILED
+        elif evidence.status not in (EvidenceStatus.EXAMINED, EvidenceStatus.INDEXED):
+            # A repeat check must not undo the record that the item was examined.
+            evidence.status = EvidenceStatus.INTEGRITY_VERIFIED
 
         # Custody event
         custody = CustodyEvent(

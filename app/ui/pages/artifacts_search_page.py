@@ -783,6 +783,21 @@ class ArtifactDetailPane(QFrame):
             QApplication.clipboard().setText(self._artifact.source_path)
 
 
+def _close_loop(loop, search_service) -> None:
+    """Close a worker's event loop together with the connections made in it."""
+    if loop is None:
+        return
+    try:
+        close = getattr(search_service, "close", None)
+        if close is not None:
+            loop.run_until_complete(close())
+    except Exception:  # noqa: BLE001 - the result was already reported
+        logging.getLogger(__name__).debug("Search connections not closed", exc_info=True)
+    finally:
+        loop.close()
+        asyncio.set_event_loop(None)
+
+
 class SearchWorker(QObject):
     """Background worker for search operations."""
     finished = Signal(list)
@@ -837,9 +852,7 @@ class SearchWorker(QObject):
         except Exception as e:
             self.error.emit(str(e))
         finally:
-            if loop is not None:
-                loop.close()
-                asyncio.set_event_loop(None)
+            _close_loop(loop, self.search_service)
 
 
 class OpenArtifactWorker(QObject):
@@ -926,6 +939,7 @@ class IndexWorker(QObject):
         self.rebuild = rebuild
 
     def run(self):
+        loop = None
         try:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
@@ -937,6 +951,8 @@ class IndexWorker(QObject):
             self.finished.emit(result)
         except Exception as e:
             self.error.emit(str(e))
+        finally:
+            _close_loop(loop, self.search_service)
 
 
 class ArtifactsSearchPage(ResponsivePage):
@@ -1472,6 +1488,8 @@ class ArtifactsSearchPage(ResponsivePage):
     def _show_case_artifacts(self, results: list[dict]) -> None:
         identifier = self._identifier
         results = self._filter_results_by_content(results)
+        # File-system records ($FAT1, $MBR) go last, so real files are seen first.
+        results = sorted(results, key=lambda item: (item["artifact"].name or "").startswith("$"))
         if identifier:
             for item in results:
                 item["snippet"] = make_snippet(

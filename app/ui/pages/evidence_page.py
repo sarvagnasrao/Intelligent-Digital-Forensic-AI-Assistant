@@ -156,7 +156,11 @@ class _RegisterEvidenceThread(QThread):
                         progress_callback=report_item,
                     )
                     session.commit()
-                    results.append((path, item.evidence_id, ""))
+                    mismatch = (
+                        "The hash does NOT match the value you entered"
+                        if item.status == EvidenceStatus.INTEGRITY_FAILED else ""
+                    )
+                    results.append((path, item.evidence_id, "", mismatch))
                 except Exception as exc:  # Each item has its own transaction.
                     stored_path = getattr(item, "stored_path", None) if item is not None else None
                     session.rollback()
@@ -1774,9 +1778,15 @@ class EvidencePage(ResponsivePage):
         self._close_progress()
         self.register_btn.setEnabled(True)
         self._expire()
-        lines = [f"{path}: {evidence_id if evidence_id else 'FAILED — ' + error}"
-                 for path, evidence_id, error in results]
-        if any(error for _, _, error in results):
+        mismatched = [row[3] if len(row) > 3 else "" for row in results]
+        lines = [
+            f"{path}: {evidence_id if evidence_id else 'FAILED — ' + error}"
+            + (f"\n{mismatch}." if mismatch else "")
+            for (path, evidence_id, error, *_), mismatch in zip(results, mismatched, strict=True)
+        ]
+        if any(mismatched):
+            QMessageBox.warning(self, "Registered, but the hash does not match", "\n".join(lines))
+        elif any(row[2] for row in results):
             QMessageBox.warning(self, "Registration Results", "\n".join(lines))
         else:
             QMessageBox.information(self, "Evidence Registered", "\n".join(lines))

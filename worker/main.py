@@ -17,10 +17,12 @@ environment variables so the launcher can start it without editing this file:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import mimetypes
 import os
+import re
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -130,6 +132,7 @@ class GenerateRequest(BaseModel):
     provider: str = "ollama"
     api_base_url: str = "https://api.openai.com/v1"
     api_key: str = ""
+    request_id: str = ""  # lets the application stop this answer
 
 
 class GenerateResponse(BaseModel):
@@ -1812,6 +1815,47 @@ async def get_embedding(text: str) -> list[float]:
     return vectors[0] if vectors else []
 
 
+# Answers being written now, so a stopped one can be ended at the model too.
+_generations: dict[str, asyncio.Task] = {}
+
+
+async def _run_generation(request_id: str, call) -> str:
+    """Await a provider call that ``/generate/{id}/cancel`` can end."""
+    if not request_id:
+        return await call
+    task = asyncio.ensure_future(call)
+    _generations[request_id] = task
+    try:
+        return await task
+    except asyncio.CancelledError:
+        if task.cancelled():
+            raise OllamaError("The answer was stopped.") from None
+        raise
+    finally:
+        _generations.pop(request_id, None)
+
+
+@app.post("/generate/{request_id}/cancel")
+async def cancel_generation(request_id: str):
+    task = _generations.get(request_id)
+    if task is not None:
+        # Closing the connection makes Ollama stop writing.
+        task.cancel()
+    return {"cancelled": task is not None}
+
+
+# Small models often write "(Source 3)" where "[Source 3]" was asked for.
+_LOOSE_SOURCE = re.compile(
+    r"\(\s*Sources?\s+(\d+(?:\s*(?:,|and|&)\s*(?:Sources?\s+)?\d+)*)\s*\)", re.IGNORECASE
+)
+
+
+def normalise_source_labels(answer: str) -> str:
+    return _LOOSE_SOURCE.sub(
+        lambda match: f"[Source {', '.join(re.findall(r'[0-9]+', match.group(1)))}]", answer
+    )
+
+
 @app.post("/generate", response_model=GenerateResponse)
 async def generate(request: GenerateRequest):
     """Generate AI analysis for forensic artifacts."""
@@ -1949,7 +1993,7 @@ Additional grounding requirements:
             (provider_started - started) * 1000, len(prompt), len(citations),
         )
         if request.provider == "openai":
-            answer = await call_openai_compatible(
+            answer = await _run_generation(request.request_id, call_openai_compatible(
                 prompt,
                 model=request.model,
                 api_base_url=request.api_base_url,
@@ -1957,16 +2001,16 @@ Additional grounding requirements:
                 temperature=request.temperature,
                 max_tokens=num_predict,
                 timeout_seconds=request.timeout_seconds,
-            )
+            ))
         else:
-            answer = await call_ollama(
+            answer = await _run_generation(request.request_id, call_ollama(
                 prompt,
                 model=request.model or OLLAMA_MODEL,
                 temperature=request.temperature,
                 max_tokens=num_predict,
                 context_window_tokens=num_ctx,
                 timeout_seconds=request.timeout_seconds,
-            )
+            ))
 
         logger.info("AI provider request: duration_ms=%.1f", (time.perf_counter() - provider_started) * 1000)
         if not answer.strip():
@@ -1981,11 +2025,14 @@ Additional grounding requirements:
         truncated = getattr(answer, "truncated", False)
         citation_warning = None
         if request.mode != "raw":
-            import re
-
-            references = re.findall(
-                r"\[(?:Source|Passage)\s+(\d+)\]", answer, re.IGNORECASE
-            )
+            answer = normalise_source_labels(answer)
+            references = [
+                number
+                for label in re.findall(
+                    r"\[(?:Source|Passage)\s+(\d+(?:\s*,\s*\d+)*)\]", answer, re.IGNORECASE
+                )
+                for number in re.findall(r"\d+", label)
+            ]
             invalid = any(
                 int(number) < 1 or int(number) > len(citations) for number in references
             )

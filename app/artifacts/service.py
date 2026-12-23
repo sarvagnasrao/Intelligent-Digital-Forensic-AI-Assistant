@@ -20,6 +20,7 @@ Accuracy notes, because each of these used to make a correct query miss:
 from __future__ import annotations
 
 import json
+import asyncio
 import logging
 import re
 import uuid
@@ -197,6 +198,85 @@ class SearchError(RuntimeError):
     """A query the search backend cannot run, with a message for the UI."""
 
 
+_FTS_TOKEN = re.compile(r'"(?:[^"]|"")*"\*?|\bNEAR\([^)]*\)|[()]|[^\s()"]+')
+_FTS_OPERATORS = frozenset({"AND", "OR", "NOT"})
+
+
+def _quote_bare_terms(query: str) -> str:
+    """Quote words such as ``kf-q4-4411`` that FTS5 cannot read unquoted."""
+    if query.count('"') % 2:
+        return query  # FTS5 reports the unfinished phrase
+    parts: list[str] = []
+    operand_before = False
+    for token in _FTS_TOKEN.findall(query):
+        operator = token in _FTS_OPERATORS
+        if not operator and token not in ("(", ")") and token[0] != '"' \
+                and not token.startswith("NEAR("):
+            word = token.rstrip("*")
+            if word and not re.fullmatch(r"\w+", word):
+                token = f'"{word}"' + ("*" if token != word else "")
+        # FTS5 needs a written AND beside a bracket.
+        if operand_before and (token == "(" or (parts[-1] == ")" and not operator and token != ")")):
+            parts.append("AND")
+        parts.append(token)
+        operand_before = not operator and token != "("
+    return " ".join(parts)
+
+
+def _can_backtrack_forever(pattern: str) -> bool:
+    """True for a pattern that could freeze the program, such as ``(.*)*x``.
+
+    Python's ``re`` cannot be interrupted, so these are refused up front.
+    """
+    from re import _constants as op
+    from re import _parser
+
+    repeats = (op.MAX_REPEAT, op.MIN_REPEAT)
+    wide = 0
+
+    def unbounded(node) -> bool:
+        return node[0] in repeats and node[1][1] == op.MAXREPEAT
+
+    def children(node):
+        code, value = node
+        if code in repeats:
+            return [value[2]]
+        if code is op.SUBPATTERN:
+            return [value[3]]
+        if code is op.BRANCH:
+            return list(value[1])
+        if code in (op.ASSERT, op.ASSERT_NOT):
+            return [value[1]]
+        return []
+
+    def flat(items):
+        for node in items:
+            if node[0] is op.SUBPATTERN:
+                yield from flat(node[1][3])
+            else:
+                yield node
+
+    def risky(items) -> bool:
+        nonlocal wide
+        for node in items:
+            if unbounded(node):
+                inner = list(flat(node[1][2]))
+                # A fixed character between repeats, as in ``(\w+\.)+``, is safe.
+                if any(unbounded(item) for item in inner) and not any(
+                    item[0] is op.LITERAL for item in inner
+                ):
+                    return True
+                if len(inner) == 1 and inner[0][0] is op.ANY:
+                    wide += 1
+                    if wide > 3:
+                        return True
+            if any(risky(child) for child in children(node)):
+                return True
+        return False
+
+    return risky(_parser.parse(pattern))
+
+
 def build_fts_query(query: str) -> str:
     """Turn a query into FTS5 syntax.
 
@@ -208,7 +288,7 @@ def build_fts_query(query: str) -> str:
     if not cleaned:
         return ""
     if _FTS_SYNTAX.search(cleaned):
-        return cleaned
+        return _quote_bare_terms(cleaned)
     terms = []
     for term in cleaned.split():
         term = term.replace('"', '""')
@@ -316,6 +396,7 @@ class SearchService:
         self.session = session
         self.config = get_config()
         self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
         # Set by hybrid_search when only the keyword half could run.
         self.last_warning: str | None = None
         # True when the last search stopped at a limit, so more may exist.
@@ -323,13 +404,21 @@ class SearchService:
 
     @property
     def client(self) -> httpx.AsyncClient:
-        if self._client is None:
+        # Each search runs in its own event loop, and a client only works in the
+        # loop it was first used in.
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if self._client is None or self._client_loop not in (None, loop):
             self._client = httpx.AsyncClient(timeout=30.0)
+            self._client_loop = loop
         return self._client
 
     async def close(self):
-        if self._client:
-            await self._client.aclose()
+        client, self._client, self._client_loop = self._client, None, None
+        if client:
+            await client.aclose()
 
     def list_case_evidence(self, case_id: int) -> list:
         """Active evidence choices for the current case."""
@@ -690,6 +779,11 @@ class SearchService:
             compiled = re.compile(pattern, re.IGNORECASE)
         except re.error as exc:
             raise SearchError(f"Invalid regular expression: {exc}") from exc
+        if _can_backtrack_forever(pattern):
+            raise SearchError(
+                "This regular expression could run for a very long time. "
+                "Remove a repeat inside another repeat, such as (a+)+."
+            )
 
         from app.evidence.models import Evidence
 
@@ -908,7 +1002,13 @@ class SearchService:
         semantic half cannot run, the keyword hits are returned and
         ``last_warning`` says why.
         """
-        import asyncio
+        if regex:
+            # A pattern has no meaning to search by, so only the exact half runs.
+            self.last_warning = None
+            return await self.keyword_search(
+                case_id, query, artifact_type, keyword_limit, regex=True,
+                time_filter=time_filter, evidence_id=evidence_id,
+            )
 
         self.last_warning = None
         # Both halves set last_capped, so read each one as soon as it returns.

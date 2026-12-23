@@ -354,9 +354,11 @@ class StatCard(ThemedWidget, QFrame):
         self.setObjectName("StatCard")
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        # A short window must not squash the number and label together.
+        self.setMinimumHeight(92)
         # Keep dashboard rows usable on smaller windows while allowing the
         # cards to expand naturally on wider screens.
-        self.setMinimumWidth(150)
+        self.setMinimumWidth(136)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(f"{title}: {value}")

@@ -1249,6 +1249,11 @@ class NewExamJobDialog(QDialog):
                 except ValueError:
                     continue
                 self.operation_combo.addItem(op["name"], value)
+        # The full pass is what an investigator wants; the others are single steps.
+        for index in range(self.operation_combo.count()):
+            if self.operation_combo.itemData(index) == ExaminationOperation.FULL_EXAMINATION:
+                self.operation_combo.setCurrentIndex(index)
+                break
         form_layout.addRow("Operation:", self.operation_combo)
 
         # Presets are the one-click path; the expander holds the exact numbers.

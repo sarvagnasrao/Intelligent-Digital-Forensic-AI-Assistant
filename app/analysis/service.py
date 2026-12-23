@@ -297,6 +297,17 @@ class AnalysisService:
         self.session.commit()
         return bool(result.rowcount)
 
+    def mark_interrupted_jobs(self) -> int:
+        """Close out jobs left running when the application last stopped."""
+        jobs = self.session.scalars(
+            select(AnalysisJob).where(AnalysisJob.status == AnalysisJobStatus.RUNNING)
+        ).all()
+        for job in jobs:
+            job.status = AnalysisJobStatus.INTERRUPTED
+            job.completed_at = _now()
+            job.progress_message = "Interrupted when IDFA closed. Retry to run it again."
+        return len(jobs)
+
     def retry(self, job_pk: int, case_id: int, user: User) -> bool:
         job = self._authorize_job_action(job_pk, case_id, user)
         if job is None:
@@ -387,6 +398,12 @@ class AnalysisService:
             if parameters.get("build_timeline", True):
                 timeline_count = self._build_timeline(job, artifacts)
 
+            # Link what is known already: reading documents with a local model
+            # takes minutes, and the map should not stay empty until then.
+            link = parameters.get("build_relationships", True)
+            if link:
+                self._build_relationships(job)
+
             llm_count = 0
             llm_skipped_note = ""
             if parameters.get("llm_enabled", True):
@@ -402,7 +419,7 @@ class AnalysisService:
                     llm_count = await self._extract_with_llm(job, artifacts, parameters)
             job.llm_count = llm_count
 
-            if parameters.get("build_relationships", True):
+            if link and llm_count:
                 self._build_relationships(job)
 
             summary = (
@@ -654,7 +671,9 @@ class AnalysisService:
     # ------------------------------------------------------------------
     def _build_relationships(self, job: AnalysisJob) -> None:
         self._check_cancelled(job)
-        self._progress(job, 92, "relationships", "Linking shared entities")
+        self._progress(
+            job, max(68, job.progress_percent or 0), "relationships", "Linking shared entities"
+        )
         analysis = self.config.analysis
         stats = RelationshipBuilder(
             self.session,

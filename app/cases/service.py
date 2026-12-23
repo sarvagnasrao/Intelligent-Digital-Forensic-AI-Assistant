@@ -43,6 +43,9 @@ class CaseService:
             if not assignee or not assignee.is_active:
                 raise ValueError("Invalid assignee")
 
+        if self.get_case_by_case_id(case_id) is not None:
+            raise ValueError(f"Case ID '{case_id}' is already in use. Choose another one.")
+
         case = Case(
             case_id=case_id,
             title=title,

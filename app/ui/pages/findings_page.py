@@ -833,6 +833,13 @@ class FindingsPage(ResponsivePage):
         if not data["title"] or not data["description"]:
             QMessageBox.warning(self, "Validation Error", "Title and description are required")
             return
+        if (
+            data["title"] == finding.title
+            and data["description"] == finding.description
+            and (data["conclusion"] or "") == (finding.conclusion or "")
+        ):
+            # Nothing changed: leave a verified or rejected finding as reviewed.
+            return
         ref = finding.finding_id
         session = self.finding_service.session
         try:

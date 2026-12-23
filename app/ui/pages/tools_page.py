@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from app.config import get_config
 from app.db.backup import backup_database, restore_database
+from app.ui import qt_threads
 from app.ui.base import ResponsivePage
 from app.ui.file_dialogs import open_file, save_file
 from app.ui.theme.tokens import Color, Spacing, Typography
@@ -322,7 +323,7 @@ class ToolsPage(ResponsivePage):
         self.status_label.setText("Running diagnostics...")
 
         self._worker = DiagnosticWorker()
-        self._thread = QThread()
+        self._thread = qt_threads.track(QThread())
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
         self._worker.progress.connect(self._on_progress)
@@ -331,6 +332,10 @@ class ToolsPage(ResponsivePage):
         self._worker.finished.connect(self._worker.deleteLater)
         self._thread.finished.connect(self._thread.deleteLater)
         self._thread.start()
+
+    def shutdown(self) -> None:
+        """Wait for running checks; each one gives up within a few seconds."""
+        qt_threads.stop(getattr(self, "_thread", None), 6000)
 
     def _on_progress(self, message: str):
         self.status_label.setText(message)

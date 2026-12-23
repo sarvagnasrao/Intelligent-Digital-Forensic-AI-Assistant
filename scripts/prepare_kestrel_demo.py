@@ -127,6 +127,7 @@ async def prepare(username: str, case_id: str, password: str, *, index: bool) ->
     from app.analysis.service import AnalysisService
     from app.artifacts.models import Artifact
     from app.artifacts.service import SearchService
+    from app.audit.service import AuditService
     from app.auth.service import AuthService
     from app.cases.service import CaseService
     from app.config import get_config
@@ -246,6 +247,16 @@ async def prepare(username: str, case_id: str, password: str, *, index: bool) ->
             finding.id, user,
             notes="Source files re-read in the evidence viewer; timestamps match the audit log.",
         )
+        # The Findings page writes these when an investigator does it by hand.
+        for action, details in (
+            ("create", {}), ("link_artifact", {"count": len(FINDING_SOURCES)}),
+            ("review", {"status": finding.status.value, "self_review": True}),
+        ):
+            AuditService(session).log_event(
+                event_type="finding", action=action, result="success", user=user,
+                case_id=case.id, target_type="finding", target_id=finding.id,
+                details={"finding_id": finding.finding_id, **details},
+            )
         session.commit()
         print(f"  finding {finding.finding_id}: verified, 2 sources linked.")
 
